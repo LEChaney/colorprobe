@@ -8,4 +8,5 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 eframe = "0.38.0"
 hidapi = "2.6.7"
+rfd = "0.18.0"
 thiserror = "2.0.21"

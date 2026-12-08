@@ -58,10 +58,17 @@ fn clip_polygon(subject: &[Xy], clip: &[Xy]) -> Vec<Xy> {
     if signed_area(&clip) < 0.0 {
         clip.reverse();
     }
-    let inside = |p: Xy, a: Xy, b: Xy| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) >= 0.0;
+    // A small tolerance treats points on (or within rounding error of) an
+    // edge as inside, so triangles that share an edge (sRGB and Adobe RGB
+    // share red–blue) don't produce degenerate intersections.
+    const EPS: f64 = 1e-9;
+    let inside = |p: Xy, a: Xy, b: Xy| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) >= -EPS;
     let intersect = |p: Xy, q: Xy, a: Xy, b: Xy| {
         let (r, s) = ((q.x - p.x, q.y - p.y), (b.x - a.x, b.y - a.y));
         let denom = r.0 * s.1 - r.1 * s.0;
+        if denom.abs() < 1e-15 {
+            return p; // parallel: the segment runs along the edge
+        }
         let t = ((a.x - p.x) * s.1 - (a.y - p.y) * s.0) / denom;
         Xy::new(p.x + t * r.0, p.y + t * r.1)
     };

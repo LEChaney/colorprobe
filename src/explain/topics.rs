@@ -1,0 +1,293 @@
+//! Background explanations shown in the "Learn" tab and by `colorprobe explain`.
+//!
+//! Each topic is plain text so it can be shown in the GUI and the terminal
+//! alike. Keep the writing concrete: tie every idea to something the user
+//! can measure with this app.
+
+/// One explanation topic.
+#[derive(Debug, Clone, Copy)]
+pub struct Topic {
+    /// Short id for the command line, e.g. `primaries`.
+    pub id: &'static str,
+    pub title: &'static str,
+    /// One-line summary.
+    pub summary: &'static str,
+    /// Sections of (heading, text). Paragraphs are separated by blank lines.
+    pub sections: &'static [(&'static str, &'static str)],
+}
+
+/// All topics, in a sensible reading order.
+pub fn all() -> &'static [Topic] {
+    TOPICS
+}
+
+/// Look up a topic by id.
+pub fn find(id: &str) -> Option<&'static Topic> {
+    TOPICS.iter().find(|t| t.id.eq_ignore_ascii_case(id))
+}
+
+const TOPICS: &[Topic] = &[
+    Topic {
+        id: "measuring",
+        title: "What the colorimeter actually measures",
+        summary: "Three filtered light sensors, a matrix, and out comes XYZ.",
+        sections: &[
+            (
+                "Inside the puck",
+                "The Display Pro HL contains three light-to-frequency sensors, each behind a \
+                 different colored glass filter (roughly reddish, greenish and bluish). Each \
+                 sensor outputs a square wave whose frequency rises with the amount of light \
+                 it receives. The instrument reports nothing but these three frequencies, in \
+                 Hz. The \"Sensor\" tab shows them raw.",
+            ),
+            (
+                "From frequencies to XYZ",
+                "The filters were designed to imitate the human eye's three color matching \
+                 functions (x̄, ȳ, z̄). If they matched perfectly, the three frequencies would \
+                 *be* X, Y and Z after a simple scale. They match only approximately, so the \
+                 software multiplies the three frequencies by a 3×3 matrix to estimate XYZ.\n\n\
+                 XYZ is the standard way to describe a light as an average human sees it. Y is \
+                 luminance (brightness) in cd/m², also called nits. X and Z together with Y \
+                 carry the color.",
+            ),
+            (
+                "What it cannot tell you",
+                "A colorimeter does not see the spectrum. Two lights with very different \
+                 spectra can give the same three sensor readings. That is why the matrix has \
+                 to be chosen to suit the display (see \"Spectral corrections\"). A \
+                 spectrometer, which measures power wavelength by wavelength, does not have \
+                 this problem, but it is slower, noisier in the dark and far more expensive.",
+            ),
+        ],
+    },
+    Topic {
+        id: "primaries",
+        title: "Why one display's red can be redder than another's",
+        summary: "A primary is a mix of wavelengths, and brightness never moves a color on the xy diagram.",
+        sections: &[
+            (
+                "Red is not one wavelength (on a display)",
+                "A laser emits one wavelength. A display's red subpixel does not: it emits a \
+                 band of wavelengths. A typical LCD red is a hump from about 580 to 700 nm; a \
+                 quantum-dot or OLED red is a narrower peak near 625–635 nm. A broad band \
+                 includes some orange and yellow light, which makes the red look slightly \
+                 less pure (more washed toward orange or white).",
+            ),
+            (
+                "Brightness and color are separate axes",
+                "XYZ has three numbers. If you divide out the brightness you get the \
+                 chromaticity xy, which is what the horseshoe diagram shows. Turning a \
+                 display's brightness up or down scales X, Y and Z together, so x and y do not \
+                 change at all: the point on the diagram stays put. Brightness can't turn \
+                 a less pure red into a purer red, because purity is about the *shape* of the \
+                 spectrum, not its height.",
+            ),
+            (
+                "What the edge of the horseshoe means",
+                "The curved edge of the diagram is where single wavelengths land (the \
+                 spectral locus). Every mixture lands inside it. The narrower a primary's \
+                 spectrum, the closer to the edge it sits. sRGB's red, at xy (0.64, 0.33), \
+                 has a dominant wavelength of about 611 nm and is clearly inside the edge. \
+                 Rec.2020's red, (0.708, 0.292), is on the edge: it is defined as pure \
+                 630 nm light.",
+            ),
+            (
+                "So how does a wide-gamut display show sRGB red?",
+                "The display's three primaries form a triangle. It can produce any color \
+                 inside that triangle by mixing them. If its red primary sits outside the sRGB \
+                 triangle, sRGB red is a point *inside* the display's triangle, reachable by \
+                 mixing mostly its red with a little green and blue. Color management does \
+                 that conversion. Without it, the app's (255, 0, 0) simply drives the \
+                 display's own red at full power, and you see the more saturated native red. \
+                 The Probe tab shows exactly this when you measure a red patch.",
+            ),
+        ],
+    },
+    Topic {
+        id: "whitepoint",
+        title: "White point: which white is \"white\"?",
+        summary: "There is no single physical white; D65 is a standardized average daylight.",
+        sections: &[
+            (
+                "Your intuition, made precise",
+                "You described white as a light whose spectrum is equal at all wavelengths. \
+                 That light exists in colorimetry: it is called Illuminant E (equal energy), \
+                 at xy (0.3333, 0.3333). It is a perfectly good definition, but it is not \
+                 what people usually mean by white, and it looks slightly pinkish-warm next \
+                 to daylight.",
+            ),
+            (
+                "White is an adaptation, not a spectrum",
+                "Your visual system adapts to the prevailing light. Under candlelight, paper \
+                 looks white; under overcast sky, the same paper looks white again, although \
+                 the light reflected from it is very different. So \"white\" is whatever \
+                 your eyes are adapted to. Standards pick a reference so everyone agrees.",
+            ),
+            (
+                "D65, D50, D55: standardized daylights",
+                "The D-series illuminants are averages of many measured real daylight \
+                 spectra, standardized by the CIE. The number is roughly the correlated color \
+                 temperature in hundreds of kelvin: D50 ≈ 5000 K (warm, horizon daylight; \
+                 used for print and ICC profiles), D55 ≈ 5500 K (photographic daylight), \
+                 D65 ≈ 6500 K (average noon daylight; the white of sRGB, Rec.709, Rec.2020 \
+                 and Display P3). They are not black bodies: they sit slightly on the green \
+                 side of the black body curve.",
+            ),
+            (
+                "What the display's white point means",
+                "A display's white point is the chromaticity it produces for R = G = B. It \
+                 does not need to have a D65 *spectrum*, only the same xy. A white LED \
+                 backlight's spectrum is very lumpy, yet it can land exactly on D65. That is \
+                 a metamer: different spectrum, same color to the standard observer.",
+            ),
+            (
+                "Color temperature and Duv",
+                "CCT says how warm or cool a white is, by finding the closest black body \
+                 temperature. Duv says how far off the black body curve it is: positive is \
+                 greenish, negative is pinkish. D65 has CCT ≈ 6504 K and Duv ≈ +0.003. Two \
+                 whites with equal CCT but different Duv can look clearly different.",
+            ),
+        ],
+    },
+    Topic {
+        id: "eotf",
+        title: "Transfer functions (EOTF / OETF / gamma)",
+        summary: "How code values become light, and how to check your display's curve.",
+        sections: &[
+            (
+                "Why code values are not linear",
+                "Human brightness perception is roughly logarithmic: we notice the step from \
+                 1 to 2 nits far more than from 100 to 101. So images store values on a curve \
+                 that spends more codes on the darks. The EOTF (electro-optical transfer \
+                 function) maps a code value to light output; the OETF is the camera-side \
+                 inverse.",
+            ),
+            (
+                "Common curves",
+                "sRGB: a short linear toe then a 2.4 power, close to an overall 2.2 gamma. \
+                 BT.1886 (video): a pure 2.4 power on an ideal display. PQ (SMPTE ST 2084, \
+                 HDR10): absolute, code values map to fixed nits up to 10 000.",
+            ),
+            (
+                "Measuring it",
+                "Show grays at several levels (e.g. 0%, 25%, 50%, 75%, 100%) and measure Y. \
+                 Divide by white's Y to get relative luminance and compare to the curve. On \
+                 an sRGB-like display, 50% gray (128) should give about 21% of white's \
+                 luminance. The Probe tab prints the expected value next to each gray you \
+                 measure.",
+            ),
+        ],
+    },
+    Topic {
+        id: "ccss",
+        title: "Spectral corrections (CCSS / CCMX) and why apps ask for them",
+        summary: "The best sensor-to-XYZ matrix depends on the display's spectrum.",
+        sections: &[
+            (
+                "The problem",
+                "Because the sensor filters don't exactly match the eye's curves, the sensor \
+                 and the eye weight wavelengths a little differently. For a broad, smooth \
+                 spectrum the differences average out. For narrow spikes (white LED blue, \
+                 quantum dots, OLED, laser projectors) a spike may fall exactly where the \
+                 sensor over- or under-reads. One matrix cannot be right for every display.",
+            ),
+            (
+                "The clever part of this instrument",
+                "At the factory, each i1Display Pro unit has its three sensors' spectral \
+                 sensitivity measured from 380 to 730 nm, and the curves are stored inside \
+                 the instrument. This app reads them out (see the Sensor tab). Given those \
+                 curves and a few spectra of your *display*, software can predict exactly what \
+                 the sensors would read and what the eye would see, and fit the matrix that \
+                 makes them agree.",
+            ),
+            (
+                "CCSS vs CCMX",
+                "A CCSS file holds display spectra (typically red, green, blue and white, \
+                 measured with a spectrometer). Combined with *any* instrument's stored \
+                 sensor curves, it yields a matrix for that instrument. A CCMX file is a \
+                 ready-made 3×3 matrix for one specific colorimeter model on one display, \
+                 made by measuring with both a colorimeter and a spectrometer. The two \
+                 are alternative routes to the same matrix; never use both.",
+            ),
+            (
+                "Choosing one",
+                "Pick the CCSS whose technology matches your display: WLED for most office \
+                 and gaming LCDs, a QD/PFS file for quantum-dot or KSF-phosphor LCDs, OLED \
+                 for OLED, and so on. Without one, this app uses a generic matrix derived \
+                 from the sensor curves alone. Load a CCSS in the Probe tab and measure the \
+                 same patch: the change in the reported white point is the size of the \
+                 error a wrong choice would cause.",
+            ),
+        ],
+    },
+    Topic {
+        id: "diagram",
+        title: "Reading the chromaticity diagram",
+        summary: "Horseshoe, triangles, and what distances mean.",
+        sections: &[
+            (
+                "The pieces",
+                "The colored horseshoe is every color a human can see, at full brightness \
+                 normalized away. Its curved edge is pure wavelengths (labelled in nm); its \
+                 straight bottom edge is the purples, mixtures of red and violet with no \
+                 single wavelength. The triangles are color spaces: their corners are the \
+                 primaries. The dotted curve is the black body (Planckian) locus, and the \
+                 cross marks D65.",
+            ),
+            (
+                "Distances are uneven",
+                "xy distances do not match perceived differences well: greens are stretched \
+                 out, blues squeezed. This app reports differences in u′v′ instead, where a \
+                 Δu′v′ of about 0.004 is a just-noticeable difference for whites side by side. \
+                 Saturated colors tolerate a bit more.",
+            ),
+            (
+                "Careful with the colors in the picture",
+                "Your screen cannot show most of the horseshoe: the fill colors outside your \
+                 display's own triangle are clipped. Treat the fill as a map legend, not as \
+                 the actual colors.",
+            ),
+        ],
+    },
+    Topic {
+        id: "colormanagement",
+        title: "Is an app color managed? How to test it",
+        summary: "Compare what an app shows for sRGB red with this app's raw patch.",
+        sections: &[
+            (
+                "What this app's patch window does",
+                "The patch window writes your RGB values straight to the screen without any \
+                 color management. So measuring it tells you the display's *native* response: \
+                 (255, 0, 0) shows the display's own red primary.",
+            ),
+            (
+                "Testing another app",
+                "Open an sRGB red image or page in the other app, put the sensor on it, and \
+                 press \"Measure\" in the Probe tab with \"Patch window\" off, entering the \
+                 value that app is showing. If that app is color managed and the display is \
+                 wide gamut, its red will measure close to sRGB red (0.64, 0.33). If not, it \
+                 will match this app's raw red patch instead.",
+            ),
+            (
+                "Windows specifics",
+                "Windows 11 can color manage the whole desktop (\"Automatic color \
+                 management\") and, in HDR mode, maps SDR content into the HDR signal using \
+                 the \"SDR content brightness\" slider. Either changes what this app's raw \
+                 patch looks like, which is exactly what you can now measure.",
+            ),
+        ],
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_unique_and_findable() {
+        for t in all() {
+            assert_eq!(find(t.id).unwrap().title, t.title);
+            assert_eq!(all().iter().filter(|o| o.id == t.id).count(), 1);
+        }
+    }
+}

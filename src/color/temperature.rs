@@ -1,7 +1,7 @@
 //! Color temperature and white points.
 //!
 //! A hot object glows with a spectrum fixed by its temperature alone
-//! (Planck's law). Cool-ish (â‰ˆ2000 K) glows orange, â‰ˆ6500 K looks neutral to
+//! (Planck's law). Cool-ish (≈2000 K) glows orange, ≈6500 K looks neutral to
 //! daylight-adapted eyes, and hotter looks bluish. Plotting those colors on
 //! the chromaticity diagram gives the **Planckian locus**.
 //!
@@ -13,7 +13,7 @@
 //! * **Daylight illuminants** (D50, D55, D65, ...) are *not* black bodies.
 //!   They are standardized averages of measured real daylight spectra, which
 //!   sit slightly above (greener than) the Planckian locus. D65 is "average
-//!   noon daylight, â‰ˆ6504 K" and is the white of sRGB, Rec.709, Rec.2020 and
+//!   noon daylight, ≈6504 K" and is the white of sRGB, Rec.709, Rec.2020 and
 //!   Display P3.
 
 use super::observer::{END_NM, Observer, START_NM};
@@ -31,7 +31,7 @@ pub const DCI_WHITE: Xy = Xy::new(0.314, 0.351);
 /// Black-body spectral radiance at `nm` for temperature `kelvin` (Planck's law),
 /// in arbitrary units.
 pub fn planck(nm: f64, kelvin: f64) -> f64 {
-    const C2: f64 = 1.438_776_877e-2; // second radiation constant, mÂ·K
+    const C2: f64 = 1.438_776_877e-2; // second radiation constant, m·K
     let m = nm * 1e-9;
     1.0 / (m.powi(5) * ((C2 / (m * kelvin)).exp() - 1.0))
 }
@@ -43,7 +43,7 @@ pub fn blackbody_spectrum(kelvin: f64) -> Spectrum {
     s.scaled(1.0 / peak)
 }
 
-/// CIE 1960 uv (not uâ€²vâ€²): v = 2/3 Â· vâ€².
+/// CIE 1960 uv (not u′v′): v = 2/3 · v′.
 fn uv1960(xy: Xy) -> (f64, f64) {
     let Uv { u, v } = xy.to_uv();
     (u, v * 2.0 / 3.0)
@@ -57,7 +57,7 @@ pub fn planckian_xy(observer: &Observer, kelvin: f64) -> Xy {
 }
 
 /// Chromaticity of CIE daylight at a given CCT (the "D-series" formula,
-/// valid from 4000 K to 25000 K). D65 â‰ˆ `daylight_xy(6504.0)`.
+/// valid from 4000 K to 25000 K). D65 ≈ `daylight_xy(6504.0)`.
 pub fn daylight_xy(kelvin: f64) -> Xy {
     let t = kelvin;
     let x = if t <= 7000.0 {
@@ -81,7 +81,7 @@ pub struct Cct {
 /// Find the CCT by searching the Planckian locus for the closest point.
 ///
 /// Returns `None` far from the locus (|Duv| > 0.05), where "color
-/// temperature" stops being meaningful â€” a saturated red has no CCT.
+/// temperature" stops being meaningful — a saturated red has no CCT.
 pub fn cct(observer: &Observer, xy: Xy) -> Option<Cct> {
     let (u, v) = uv1960(xy);
     let dist = |k: f64| {
@@ -139,7 +139,7 @@ mod tests {
     fn d65_is_about_6500k_and_slightly_green() {
         let obs = Observer::cie1931();
         let c = cct(&obs, D65).unwrap();
-        // Exact CIE table gives â‰ˆ6504 K, Duv â‰ˆ +0.0032. The analytic observer
+        // Exact CIE table gives ≈6504 K, Duv ≈ +0.0032. The analytic observer
         // lands close to that.
         assert!((c.kelvin - 6504.0).abs() < 120.0, "{c:?}");
         assert!(c.duv > 0.0 && c.duv < 0.006, "{c:?}");

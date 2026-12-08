@@ -1,15 +1,19 @@
-﻿//! Color science, independent of any hardware.
+//! Color science, independent of any hardware.
 //!
 //! * [`spectrum`] — sampled spectra and the integral at the heart of colorimetry.
 //! * [`observer`] — the CIE 1931 standard observer (how the eye weights wavelengths).
 //! * [`xyz`] — XYZ, xy and u′v′ coordinates.
 //! * [`temperature`] — black bodies, daylight, CCT, Duv and white points.
 //! * [`rgb_space`] — sRGB, Display P3, Rec.2020: primaries, white, transfer curves.
+//! * [`locus`] — the spectral locus and dominant wavelength.
+//! * [`gamut`] — gamut triangle coverage.
 //! * [`ccss`] — reading display spectral sample files.
 //! * [`calibration`] — the sensor-to-XYZ matrix and why it depends on the display.
 
 pub mod calibration;
 pub mod ccss;
+pub mod gamut;
+pub mod locus;
 pub mod matrix;
 pub mod observer;
 pub mod rgb_space;

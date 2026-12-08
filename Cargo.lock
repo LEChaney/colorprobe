@@ -731,7 +731,9 @@ dependencies = [
  "anyhow",
  "clap",
  "eframe",
+ "egui",
  "hidapi",
+ "image",
  "rfd",
  "thiserror 2.0.21",
 ]

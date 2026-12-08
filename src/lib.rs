@@ -1,4 +1,4 @@
-﻿//! colorprobe: probe what your displays really emit, with an
+//! colorprobe: probe what your displays really emit, with an
 //! i1Display Pro family colorimeter, and understand the answer.
 //!
 //! The crate is split by concern:
@@ -9,9 +9,11 @@
 //!   color temperature, RGB color spaces, and computing the sensor-to-XYZ
 //!   calibration matrix (including CCSS spectral corrections).
 //! * [`explain`] — turns numbers into plain-language explanations.
+//! * [`session`] — glue: an unlocked instrument plus the active calibration.
 //! * [`gui`] — the desktop interface.
 
 pub mod color;
 pub mod device;
 pub mod explain;
 pub mod gui;
+pub mod session;

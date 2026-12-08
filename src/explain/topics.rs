@@ -43,8 +43,8 @@ const TOPICS: &[Topic] = &[
             (
                 "From frequencies to XYZ",
                 "The filters were designed to imitate the human eye's three color matching \
-                 functions (x̄, ȳ, z̄). If they matched perfectly, the three frequencies would \
-                 *be* X, Y and Z after a simple scale. They match only approximately, so the \
+                 functions (often written x-bar, y-bar and z-bar). If they matched perfectly, the three frequencies would \
+                 be X, Y and Z after a simple scale. They match only approximately, so the \
                  software multiplies the three frequencies by a 3×3 matrix to estimate XYZ.\n\n\
                  XYZ is the standard way to describe a light as an average human sees it. Y is \
                  luminance (brightness) in cd/m², also called nits. X and Z together with Y \
@@ -79,7 +79,7 @@ const TOPICS: &[Topic] = &[
                  chromaticity xy, which is what the horseshoe diagram shows. Turning a \
                  display's brightness up or down scales X, Y and Z together, so x and y do not \
                  change at all: the point on the diagram stays put. Brightness can't turn \
-                 a less pure red into a purer red, because purity is about the *shape* of the \
+                 a less pure red into a purer red, because purity is about the shape of the \
                  spectrum, not its height.",
             ),
             (
@@ -95,7 +95,7 @@ const TOPICS: &[Topic] = &[
                 "So how does a wide-gamut display show sRGB red?",
                 "The display's three primaries form a triangle. It can produce any color \
                  inside that triangle by mixing them. If its red primary sits outside the sRGB \
-                 triangle, sRGB red is a point *inside* the display's triangle, reachable by \
+                 triangle, sRGB red is a point inside the display's triangle, reachable by \
                  mixing mostly its red with a little green and blue. Color management does \
                  that conversion. Without it, the app's (255, 0, 0) simply drives the \
                  display's own red at full power, and you see the more saturated native red. \
@@ -136,7 +136,7 @@ const TOPICS: &[Topic] = &[
             (
                 "What the display's white point means",
                 "A display's white point is the chromaticity it produces for R = G = B. It \
-                 does not need to have a D65 *spectrum*, only the same xy. A white LED \
+                 does not need to have a D65 spectrum, only the same xy. A white LED \
                  backlight's spectrum is very lumpy, yet it can land exactly on D65. That is \
                  a metamer: different spectrum, same color to the standard observer.",
             ),
@@ -196,14 +196,14 @@ const TOPICS: &[Topic] = &[
                 "At the factory, each i1Display Pro unit has its three sensors' spectral \
                  sensitivity measured from 380 to 730 nm, and the curves are stored inside \
                  the instrument. This app reads them out (see the Sensor tab). Given those \
-                 curves and a few spectra of your *display*, software can predict exactly what \
+                 curves and a few spectra of your display, software can predict exactly what \
                  the sensors would read and what the eye would see, and fit the matrix that \
                  makes them agree.",
             ),
             (
                 "CCSS vs CCMX",
                 "A CCSS file holds display spectra (typically red, green, blue and white, \
-                 measured with a spectrometer). Combined with *any* instrument's stored \
+                 measured with a spectrometer). Combined with any instrument's stored \
                  sensor curves, it yields a matrix for that instrument. A CCMX file is a \
                  ready-made 3×3 matrix for one specific colorimeter model on one display, \
                  made by measuring with both a colorimeter and a spectrometer. The two \
@@ -257,7 +257,7 @@ const TOPICS: &[Topic] = &[
             (
                 "What this app's patch window does",
                 "The patch window writes your RGB values straight to the screen without any \
-                 color management. So measuring it tells you the display's *native* response: \
+                 color management. So measuring it tells you the display's native response: \
                  (255, 0, 0) shows the display's own red primary.",
             ),
             (

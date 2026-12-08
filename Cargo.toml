@@ -2,11 +2,16 @@
 name = "colorprobe"
 version = "0.1.0"
 edition = "2024"
+description = "Probe what your displays really emit with an i1Display Pro family colorimeter, with plain-language explanations"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/LEChaney/colorprobe"
 
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 eframe = "0.38.0"
+egui = "0.38"
 hidapi = "2.6.7"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 rfd = "0.18.0"
 thiserror = "2.0.21"

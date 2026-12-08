@@ -161,6 +161,50 @@ impl Ccss {
     }
 }
 
+/// Find CCSS files that other calibration tools have already put on this
+/// computer (DisplayCAL's storage, ArgyllCMS's folders, this app's config
+/// folder). Files with the same name are listed once.
+pub fn discover_files() -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for var in ["APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME"] {
+        if let Some(base) = std::env::var_os(var).map(PathBuf::from) {
+            roots.push(base.join("DisplayCAL"));
+            roots.push(base.join("ArgyllCMS"));
+            roots.push(base.join("colorprobe"));
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        roots.push(home.join(".local/share/DisplayCAL"));
+        roots.push(home.join(".local/share/ArgyllCMS"));
+    }
+
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut stack = roots;
+    let mut visited = 0;
+    while let Some(dir) = stack.pop() {
+        visited += 1;
+        if visited > 5000 {
+            break; // don't wander forever through a huge tree
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("ccss"))
+                && !found.iter().any(|f| f.file_name() == path.file_name())
+            {
+                found.push(path);
+            }
+        }
+    }
+    found.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    found
+}
+
 #[derive(Clone, Copy)]
 enum Section {
     Header,

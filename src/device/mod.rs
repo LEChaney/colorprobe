@@ -14,6 +14,7 @@
 //! frequencies; converting those to color is the job of
 //! [`crate::color::calibration`].
 
+pub mod argyll;
 pub mod eeprom;
 pub mod measure;
 pub mod protocol;
@@ -57,8 +58,10 @@ pub struct Identity {
     pub product_type: u16,
     pub firmware_version: String,
     pub firmware_date: String,
-    pub serial: String,
-    pub hardware_version: String,
+    /// Serial number and hardware version live in EEPROM, which can only be
+    /// read once the instrument is unlocked.
+    pub serial: Option<String>,
+    pub hardware_version: Option<String>,
 }
 
 /// A connected colorimeter.
@@ -89,16 +92,21 @@ impl<T: Transport> Colorimeter<T> {
 
     // ----- identity ------------------------------------------------------
 
-    /// Read product name, firmware and serial number.
+    /// Read product name and firmware, plus the serial number if unlocked.
     pub fn identity(&mut self) -> Result<Identity, DeviceError> {
         let product_name = protocol::parse_string(&self.simple(Command::ProductName)?, 2);
         let product_type = protocol::parse_product_type(&self.simple(Command::ProductType)?);
         let firmware_version = protocol::parse_string(&self.simple(Command::FirmwareVersion)?, 2);
         let firmware_date = protocol::parse_string(&self.simple(Command::FirmwareDate)?, 2);
-        let InternalInfo {
-            serial,
-            hardware_version,
-        } = eeprom::parse_internal(&self.read_internal_eeprom()?)?;
+        let (serial, hardware_version) = if self.is_locked()? {
+            (None, None)
+        } else {
+            let InternalInfo {
+                serial,
+                hardware_version,
+            } = eeprom::parse_internal(&self.read_internal_eeprom()?)?;
+            (Some(serial), Some(hardware_version))
+        };
         Ok(Identity {
             product_name,
             product_type,

@@ -79,12 +79,11 @@ pub fn key_file_path() -> Option<PathBuf> {
 /// The key file holds one key per line; `#` starts a comment.
 pub fn load_user_keys() -> Vec<UnlockKey> {
     let mut text = std::env::var(KEY_ENV_VAR).unwrap_or_default().replace(',', "\n");
-    if let Some(path) = key_file_path() {
-        if let Ok(file) = std::fs::read_to_string(path) {
+    if let Some(path) = key_file_path()
+        && let Ok(file) = std::fs::read_to_string(path) {
             text.push('\n');
             text.push_str(&file);
         }
-    }
     text.lines()
         .map(|line| line.split('#').next().unwrap_or("").trim())
         .filter(|line| !line.is_empty())

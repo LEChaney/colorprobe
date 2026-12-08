@@ -1,4 +1,4 @@
-﻿//! Command line entry point. With no arguments, opens the GUI.
+//! Command line entry point. With no arguments, opens the GUI.
 
 use std::path::PathBuf;
 
@@ -6,7 +6,8 @@ use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 
 use colorprobe::device::measure::MeasureSettings;
-use colorprobe::explain::reading::{self, Requested};
+use colorprobe::color::patch_color::PatchColor;
+use colorprobe::explain::reading;
 use colorprobe::explain::topics;
 use colorprobe::session::{Session, UnlockPolicy};
 
@@ -42,6 +43,11 @@ enum Command {
     },
     /// Print an explanation topic (omit the topic to list them).
     Explain { topic: Option<String> },
+    /// List each display and how Windows color-manages it.
+    Displays,
+    /// Internal: the patch window process the GUI starts.
+    #[command(hide = true)]
+    PatchWindow,
 }
 
 fn parse_rgb(s: &str) -> Result<[u8; 3], String> {
@@ -63,6 +69,11 @@ fn main() -> Result<()> {
         }
         Command::Measure { ccss, count, rgb, ms } => measure(ccss, count, rgb, ms),
         Command::Explain { topic } => explain(topic),
+        Command::Displays => {
+            displays();
+            Ok(())
+        }
+        Command::PatchWindow => colorprobe::gui::patch_window::run(),
     }
 }
 
@@ -105,12 +116,31 @@ fn measure(ccss: Option<PathBuf>, count: usize, rgb: Option<[u8; 3]>, ms: u64) -
             m.reading.hz[1],
             m.reading.hz[2]
         );
-        for insight in reading::explain(&ctx, m.xyz, rgb.map(|rgb| Requested { rgb }), None) {
+        for insight in reading::explain(&ctx, m.xyz, rgb.map(PatchColor::Untagged8), None, None) {
             println!("  {}: {}", insight.heading, insight.text);
         }
         println!();
     }
     Ok(())
+}
+
+fn displays() {
+    let displays = colorprobe::platform::displays();
+    if displays.is_empty() {
+        println!("The OS reported no display color modes.");
+    }
+    for d in displays {
+        println!("{}", d.short_name());
+        println!("  Mode:      {}", d.mode.label());
+        if let Some(n) = d.sdr_white_nits {
+            println!("  SDR white: {n:.0} cd/m²");
+        }
+        if let Some(b) = d.bits_per_channel {
+            println!("  Signal:    {b} bits per channel");
+        }
+        println!("  {}
+", d.mode.explanation());
+    }
 }
 
 fn explain(topic: Option<String>) -> Result<()> {

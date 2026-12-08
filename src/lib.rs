@@ -10,10 +10,12 @@
 //!   calibration matrix (including CCSS spectral corrections).
 //! * [`explain`] — turns numbers into plain-language explanations.
 //! * [`session`] — glue: an unlocked instrument plus the active calibration.
+//! * [`platform`] — what the OS does to colors (Windows color modes).
 //! * [`gui`] — the desktop interface.
 
 pub mod color;
 pub mod device;
 pub mod explain;
 pub mod gui;
+pub mod platform;
 pub mod session;

@@ -1,31 +1,29 @@
-//! The patch window: a separate, movable window filled with one solid color.
+//! The patch window, seen from the app: start it, tell it what to show, and
+//! keep track of which display it is on and how Windows treats that display.
 //!
-//! Drag it onto any display and put the sensor on it. Double-click toggles
-//! fullscreen. The RGB value is written to the screen as-is (no color
-//! management), so what you measure is the display's native response to it.
+//! The window itself is a separate process (see [`super::patch_window`]).
+//! This module turns a [`PatchColor`] into the exact swapchain value:
+//!
+//! * 8-bit untagged requests go out as they are. Under ACM or HDR, Windows
+//!   reads them as sRGB.
+//! * Everything else goes out as scRGB. In HDR mode scRGB 1.0 means 80 cd/m²,
+//!   so values are scaled by SDR white / 80 to keep 1.0 = SDR white.
 
-use egui::{Color32, ViewportBuilder, ViewportCommand, ViewportId};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command as Process, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
-/// State of the patch window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Patch {
-    pub open: bool,
-    pub rgb: [u8; 3],
-    fullscreen: bool,
-}
+use crate::color::patch_color::{PatchColor, StandardSpace};
+use crate::platform::{self, DisplayInfo};
 
-impl Default for Patch {
-    fn default() -> Self {
-        Self {
-            open: false,
-            rgb: [255, 255, 255],
-            fullscreen: false,
-        }
-    }
-}
+use super::patch_protocol::{Command, Report, SwapColor};
 
-/// Handy presets: label and value.
-pub const PRESETS: &[(&str, [u8; 3])] = &[
+/// How often to re-read the display's color mode (the user may toggle HDR).
+const DISPLAY_REFRESH: Duration = Duration::from_secs(2);
+
+/// Handy 8-bit presets: label and value.
+pub const PRESETS_8BIT: &[(&str, [u8; 3])] = &[
     ("White", [255, 255, 255]),
     ("Red", [255, 0, 0]),
     ("Green", [0, 255, 0]),
@@ -40,55 +38,197 @@ pub const PRESETS: &[(&str, [u8; 3])] = &[
     ("Black", [0, 0, 0]),
 ];
 
-impl Patch {
-    /// Draw the patch window if it is open. Call once per frame.
-    pub fn show(&mut self, ctx: &egui::Context) {
-        if !self.open {
-            return;
+/// Presets for the wide path, as encoded values in the chosen space.
+pub const PRESETS_WIDE: &[(&str, [f64; 3])] = &[
+    ("White", [1.0, 1.0, 1.0]),
+    ("Red", [1.0, 0.0, 0.0]),
+    ("Green", [0.0, 1.0, 0.0]),
+    ("Blue", [0.0, 0.0, 1.0]),
+    ("Cyan", [0.0, 1.0, 1.0]),
+    ("Magenta", [1.0, 0.0, 1.0]),
+    ("Yellow", [1.0, 1.0, 0.0]),
+    ("Gray 50%", [0.5, 0.5, 0.5]),
+    ("Black", [0.0, 0.0, 0.0]),
+];
+
+/// The running patch window process.
+struct PatchProcess {
+    child: Child,
+    stdin: ChildStdin,
+    reports: Receiver<Report>,
+}
+
+impl PatchProcess {
+    fn spawn(repaint: impl Fn() + Send + 'static) -> std::io::Result<PatchProcess> {
+        let exe = std::env::current_exe()?;
+        let mut cmd = Process::new(exe);
+        cmd.arg("patch-window").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let [r, g, b] = self.rgb;
-        let color = Color32::from_rgb(r, g, b);
-        let mut close = false;
-        let mut toggle_fullscreen = false;
-        let mut escape = false;
-
-        ctx.show_viewport_immediate(
-            ViewportId::from_hash_of("colorprobe-patch"),
-            ViewportBuilder::default()
-                .with_title(format!("colorprobe patch — RGB {r}, {g}, {b}"))
-                .with_inner_size([420.0, 420.0]),
-            |ui, _class| {
-                let rect = ui.max_rect().expand(16.0);
-                ui.painter().rect_filled(rect, 0.0, color);
-                let response = ui.interact(rect, ui.scope_id().with("patch"), egui::Sense::click());
-                if response.double_clicked() {
-                    toggle_fullscreen = true;
+        let mut child = cmd.spawn()?;
+        let stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (tx, reports) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if let Some(r) = Report::parse(&line) {
+                    if tx.send(r).is_err() {
+                        break;
+                    }
+                    repaint();
                 }
-                if ui.ctx().input(|i| i.viewport().close_requested()) {
-                    close = true;
-                }
-                escape = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
-            },
-        );
+            }
+            // The process ended (closed, or crashed).
+            let _ = tx.send(Report::Closed);
+            repaint();
+        });
+        Ok(PatchProcess { child, stdin, reports })
+    }
 
-        // Escape leaves fullscreen first, and closes the window otherwise.
-        if escape {
-            if self.fullscreen {
-                toggle_fullscreen = true;
-            } else {
-                close = true;
+    fn send(&mut self, cmd: &Command) -> bool {
+        writeln!(self.stdin, "{}", cmd.to_line()).and_then(|_| self.stdin.flush()).is_ok()
+    }
+}
+
+impl Drop for PatchProcess {
+    fn drop(&mut self) {
+        let _ = self.send(&Command::Quit);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// State of the patch window.
+#[derive(Default)]
+pub struct Patch {
+    /// Should the window be open? The UI sets this.
+    pub open: bool,
+    /// What it should show.
+    pub color: PatchColor,
+    process: Option<PatchProcess>,
+    /// Last values sent, to avoid resending every frame.
+    sent: Option<(SwapColor, String)>,
+    /// GDI name of the monitor the window is on.
+    monitor: Option<String>,
+    /// How Windows treats that monitor.
+    pub display: Option<DisplayInfo>,
+    display_checked: Option<Instant>,
+    /// Whether the GPU can present scRGB; `None` until the window reports.
+    pub scrgb_supported: Option<bool>,
+    pub fullscreen: bool,
+    pub error: Option<String>,
+}
+
+
+impl Patch {
+    /// The exact value for the swapchain, given the display's mode.
+    pub fn swap_color(&self) -> SwapColor {
+        match self.color {
+            PatchColor::Untagged8(rgb) => SwapColor::Srgb8(rgb),
+            other => {
+                let scale = self.display.as_ref().map_or(1.0, DisplayInfo::scrgb_scale);
+                SwapColor::ScRgb(other.to_scrgb().map(|v| (v * scale) as f32))
             }
         }
-        if toggle_fullscreen {
-            self.fullscreen = !self.fullscreen;
-            ctx.send_viewport_cmd_to(
-                ViewportId::from_hash_of("colorprobe-patch"),
-                ViewportCommand::Fullscreen(self.fullscreen),
-            );
+    }
+
+    /// Switch between the 8-bit and the scRGB path, keeping the color roughly the same.
+    pub fn set_wide(&mut self, wide: bool) {
+        self.color = match (wide, self.color) {
+            (true, PatchColor::Untagged8(rgb)) => PatchColor::Encoded {
+                space: StandardSpace::Srgb,
+                rgb: rgb.map(|v| f64::from(v) / 255.0),
+            },
+            (false, c) if !c.is_untagged() => PatchColor::Untagged8(c.preview_srgb8()),
+            (_, c) => c,
+        };
+    }
+
+    /// Keep the window process in step with `open` and `color`. Call once per frame.
+    pub fn update(&mut self, ctx: &egui::Context) {
+        if !self.open {
+            if self.process.take().is_some() {
+                self.reset_window_state();
+            }
+            return;
         }
-        if close {
-            self.open = false;
-            self.fullscreen = false;
+        if self.process.is_none() {
+            let ctx = ctx.clone();
+            match PatchProcess::spawn(move || ctx.request_repaint()) {
+                Ok(p) => {
+                    self.process = Some(p);
+                    self.error = None;
+                }
+                Err(e) => {
+                    self.error = Some(format!("Could not start the patch window: {e}"));
+                    self.open = false;
+                    return;
+                }
+            }
+        }
+        self.read_reports();
+        self.refresh_display();
+        self.send_changes();
+    }
+
+    /// Ask the window to enter or leave fullscreen.
+    pub fn set_fullscreen(&mut self, on: bool) {
+        if let Some(p) = &mut self.process {
+            p.send(&Command::Fullscreen(on));
+        }
+    }
+
+    fn reset_window_state(&mut self) {
+        self.sent = None;
+        self.monitor = None;
+        self.display = None;
+        self.fullscreen = false;
+    }
+
+    fn read_reports(&mut self) {
+        let Some(p) = &self.process else { return };
+        let reports: Vec<Report> = p.reports.try_iter().collect();
+        for r in reports {
+            match r {
+                Report::Ready { scrgb_supported, .. } => self.scrgb_supported = Some(scrgb_supported),
+                Report::Monitor(name) => {
+                    self.monitor = Some(name);
+                    self.display_checked = None;
+                }
+                Report::Fullscreen(on) => self.fullscreen = on,
+                Report::Error(e) => self.error = Some(format!("Patch window: {e}")),
+                Report::Closed => {
+                    self.open = false;
+                    self.process = None;
+                    self.reset_window_state();
+                    return;
+                }
+            }
+        }
+    }
+
+    fn refresh_display(&mut self) {
+        let due = self.display_checked.is_none_or(|t| t.elapsed() >= DISPLAY_REFRESH);
+        if let (true, Some(name)) = (due, &self.monitor) {
+            self.display = platform::display_named(name);
+            self.display_checked = Some(Instant::now());
+        }
+    }
+
+    fn send_changes(&mut self) {
+        let wanted = (self.swap_color(), format!("colorprobe patch — {}", self.color.label()));
+        if self.sent.as_ref() == Some(&wanted) {
+            return;
+        }
+        let Some(p) = &mut self.process else { return };
+        let ok = p.send(&Command::Title(wanted.1.clone())) && p.send(&Command::Color(wanted.0));
+        if ok {
+            self.sent = Some(wanted);
         }
     }
 }

@@ -14,15 +14,18 @@ Display Pro HL on Windows 11.
 
 ## What it is for
 
-* **Probe any patch.** Show a color in the patch window (written to the screen
-  without color management) or point the sensor at another app's content and
-  measure it.
-* **Test color management.** Measure a red patch and the app compares it with
-  where sRGB red *should* be. Too saturated means a wide-gamut display showing
-  sRGB values unmanaged. Matching sRGB means something is converting colors
-  for you.
+* **Probe any patch.** Show a color in the patch window, either as an
+  ordinary 8-bit value (what almost every app sends) or as a wide-gamut scRGB
+  color written in sRGB, Display P3, Rec.2020 or raw scRGB. Or point the sensor
+  at another app's content and measure it.
+* **Test color management.** The app knows how Windows treats each display
+  (SDR, Auto Color Management, or HDR) and compares each reading with where the
+  requested color *should* be. Too saturated means a wide-gamut panel showing
+  sRGB values unmanaged; matching sRGB means something is converting colors for
+  you; a Rec.2020 color that falls short shows where the panel's gamut ends.
 * **Characterize a display.** The Display check measures white, black, red,
-  green and blue, then reports peak brightness, contrast, white point, gamut
+  green and blue (sent so they reach the panel's native primaries even under
+  Auto Color Management or HDR), then reports peak brightness, contrast, white point, gamut
   coverage of sRGB / P3 / Rec.2020, and whether the primaries add up.
 * **Understand the instrument.** The Sensor tab shows the raw sensor
   frequencies, the calibration matrix and this unit's factory-measured sensor
@@ -53,7 +56,11 @@ Then:
 3. In the Probe tab, tick **Show the patch window**, drag the window onto the
    display you want to test, lay the sensor flat on it (diffuser arm swung
    away from the lens), and press **Measure**.
-4. Under **Spectral correction**, pick the CCSS file that matches your
+4. The line under the patch controls says how Windows treats that display.
+   With **Auto color management** or **HDR** on, 8-bit colors are treated as
+   sRGB and converted for the panel, so they measure as sRGB. Switch the patch
+   to **Wide (scRGB)** and pick Display P3 or Rec.2020 to go beyond sRGB.
+5. Under **Spectral correction**, pick the CCSS file that matches your
    display's technology (files DisplayCAL already downloaded are listed). Note
    how much the white point moves: that is the error a wrong choice causes.
 
@@ -65,6 +72,7 @@ colorprobe info                 identity, firmware, sensor peaks
 colorprobe unlock               unlock once via ArgyllCMS
 colorprobe measure [--ccss FILE] [--rgb 255,0,0] [--count N] [--ms 200]
 colorprobe explain [TOPIC]      read an explanation in the terminal
+colorprobe displays             each display's Windows color mode (SDR / ACM / HDR)
 ```
 
 ## Unlocking
@@ -101,10 +109,32 @@ src/
 │   ├── temperature (Planck, daylight, CCT, Duv), locus (dominant wavelength)
 │   ├── rgb_space (sRGB, P3, Adobe RGB, Rec.2020, transfer curves), gamut
 │   ├── ccss (CCSS file parser) and calibration (sensor → XYZ matrix)
+│   └── patch_color (what is asked of the display: 8-bit untagged or scRGB)
 ├── explain/       numbers → plain-language insights and articles
+├── platform/      what the OS does to colors (Windows SDR / ACM / HDR per display)
 ├── session.rs     connect + unlock + calibrate + measure (shared by GUI and CLI)
-└── gui/           egui app: worker thread, tabs, diagram, patch window
+└── gui/           egui app: worker thread, tabs, diagram
+    ├── patch          the app's side of the patch window
+    ├── patch_window   the patch window process (wgpu: 8-bit or scRGB swapchain)
+    └── patch_protocol text messages between the two
 ```
+
+### Windows color management and the patch window
+
+Windows treats an app's pixels differently depending on the display's mode:
+
+| Mode | 8-bit untagged pixels | scRGB (FP16 linear) pixels |
+| --- | --- | --- |
+| SDR | sent to the panel unchanged (wide-gamut panels over-saturate sRGB) | clipped to sRGB |
+| Auto Color Management | assumed sRGB, converted to the panel's primaries | converted; beyond-panel colors clip to its limits |
+| HDR | assumed sRGB, shown at the SDR brightness slider level | converted; 1.0 = 80 cd/m² (rescaled by the app so 1.0 = SDR white) |
+
+The GUI toolkit only presents 8-bit untagged frames, so the patch window is a
+small separate process (`colorprobe patch-window`, started by the GUI) that
+drives wgpu directly. It only ever clears its swapchain to one color: an
+8-bit `Bgra8Unorm` swapchain for 8-bit requests, or an `Rgba16Float` swapchain
+tagged `DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709` (scRGB) for everything else.
+The display's mode comes from `DisplayConfigGetDeviceInfo`.
 
 A measurement goes like this:
 
@@ -120,7 +150,7 @@ A measurement goes like this:
    themselves are used (the same default ArgyllCMS uses).
 3. `explain` turns XYZ into insights: luminance in context, CCT/Duv for
    whites, dominant wavelength and purity for colors, gamut membership, and
-   the comparison with the requested sRGB value.
+   the comparison with the requested color, worded for the display's mode.
 
 ### Accuracy check
 
@@ -141,7 +171,9 @@ parsing, calibration fitting and the explanation logic).
 * Only the CIE 1931 2° observer is included.
 * The ambient-light (diffuser) mode is detected but not supported.
 * Tested on Windows 11 only; Linux/macOS should work via hidapi but are
-  untested.
+  untested. The display color-mode detection is Windows-only.
+* The Display check assumes Windows clips out-of-gamut scRGB colors to the
+  panel's limits (rather than compressing them) when finding native primaries.
 
 ## Credits
 

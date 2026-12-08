@@ -23,6 +23,14 @@ fn contents(app: &mut App, ui: &mut Ui) {
          Rec.2020. Put the patch window on the display to test (fullscreen is best for the \
          black reading) and the sensor on the patch.",
     );
+    ui.small(
+        "The primaries are sent as Rec.2020 colors on the scRGB path. They lie outside any real \
+         panel, so Windows clips each to the panel's own primary, which gets past Auto Color \
+         Management and HDR (where 8-bit red would measure as sRGB red). With no color \
+         management they clip to plain full red, green and blue. This assumes Windows clips \
+         out-of-gamut colors; if it compressed them instead, the primaries would read slightly \
+         inside the panel's true limits.",
+    );
     ui.add_space(6.0);
 
     match app.check.as_ref().map(|run| run.step) {

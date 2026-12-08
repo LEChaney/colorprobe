@@ -7,6 +7,7 @@
 //! * [`rgb_space`] — sRGB, Display P3, Rec.2020: primaries, white, transfer curves.
 //! * [`locus`] — the spectral locus and dominant wavelength.
 //! * [`gamut`] — gamut triangle coverage.
+//! * [`patch_color`] — what color is asked of the display, via 8-bit or scRGB.
 //! * [`ccss`] — reading display spectral sample files.
 //! * [`calibration`] — the sensor-to-XYZ matrix and why it depends on the display.
 
@@ -16,6 +17,7 @@ pub mod gamut;
 pub mod locus;
 pub mod matrix;
 pub mod observer;
+pub mod patch_color;
 pub mod rgb_space;
 pub mod spectrum;
 pub mod temperature;

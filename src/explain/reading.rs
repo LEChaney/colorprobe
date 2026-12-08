@@ -6,9 +6,11 @@
 
 use crate::color::locus::{self, LocusPoint};
 use crate::color::observer::Observer;
+use crate::color::patch_color::PatchColor;
 use crate::color::rgb_space::RgbSpace;
 use crate::color::temperature::{self, D65};
 use crate::color::xyz::{Xy, Xyz};
+use crate::platform::ColorMode;
 
 /// One finding about a measurement.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,30 +58,6 @@ impl Default for Context {
     }
 }
 
-/// What the user asked the display to show, if known.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Requested {
-    /// The 8-bit RGB value sent to the display.
-    pub rgb: [u8; 3],
-}
-
-impl Requested {
-    pub fn normalized(self) -> [f64; 3] {
-        self.rgb.map(|v| f64::from(v) / 255.0)
-    }
-
-    pub fn is_gray(self) -> bool {
-        self.rgb[0] == self.rgb[1] && self.rgb[1] == self.rgb[2]
-    }
-
-    /// The chromaticity this value has if interpreted as sRGB.
-    pub fn srgb_xy(self) -> Option<Xy> {
-        let srgb = RgbSpace::srgb();
-        let lin = self.normalized().map(|v| srgb.transfer.decode(v));
-        Xyz::from_array(srgb.rgb_to_xyz().apply(lin)).xy()
-    }
-}
-
 /// Describe a luminance value with everyday reference points.
 pub fn describe_luminance(nits: f64) -> String {
     let context = match nits {
@@ -97,9 +75,17 @@ pub fn describe_luminance(nits: f64) -> String {
 
 /// Explain a single measurement.
 ///
+/// * `requested` — what the display was asked to show, if known.
 /// * `white` — a previously measured display white, used for relative
 ///   brightness (e.g. to check the gamma of a gray).
-pub fn explain(ctx: &Context, xyz: Xyz, requested: Option<Requested>, white: Option<Xyz>) -> Vec<Insight> {
+/// * `mode` — how the OS color-manages the display, if known.
+pub fn explain(
+    ctx: &Context,
+    xyz: Xyz,
+    requested: Option<PatchColor>,
+    white: Option<Xyz>,
+    mode: Option<ColorMode>,
+) -> Vec<Insight> {
     let mut out = Vec::new();
     out.push(Insight::new("Brightness", describe_luminance(xyz.y), Tone::Info));
 
@@ -135,7 +121,7 @@ pub fn explain(ctx: &Context, xyz: Xyz, requested: Option<Requested>, white: Opt
     out.push(describe_gamut_membership(xy));
 
     if let Some(req) = requested {
-        out.extend(compare_with_request(xyz, xy, req, white));
+        out.extend(compare_with_request(xyz, xy, req, white, mode));
     }
     out
 }
@@ -213,40 +199,41 @@ fn describe_gamut_membership(xy: Xy) -> Insight {
     Insight::new("Gamut", text, Tone::Info)
 }
 
-/// Compare the measurement with what the requested RGB value means in sRGB.
-fn compare_with_request(xyz: Xyz, xy: Xy, req: Requested, white: Option<Xyz>) -> Vec<Insight> {
+/// Compare the measurement with what was requested.
+fn compare_with_request(xyz: Xyz, xy: Xy, req: PatchColor, white: Option<Xyz>, mode: Option<ColorMode>) -> Vec<Insight> {
     let mut out = Vec::new();
-    let srgb = RgbSpace::srgb();
+    let space = req.space_name();
 
     if req.is_gray() {
-        // For grays, compare brightness against the sRGB curve.
+        // For grays, compare brightness against the request's tone curve.
         if let Some(white) = white.filter(|w| w.y > 0.0) {
             let rel = xyz.y / white.y;
-            let expected = srgb.transfer.decode(req.normalized()[0]);
-            let effective_gamma = if (0.02..0.98).contains(&req.normalized()[0]) && rel > 0.0 {
-                Some(rel.ln() / req.normalized()[0].ln())
-            } else {
-                None
-            };
+            let expected = req.target_xyz().y;
             let mut text = format!(
-                "{:.1}% of white's luminance; the sRGB curve expects {:.1}%.",
+                "{:.1}% of white's luminance; {space} expects {:.1}%.",
                 rel * 100.0,
                 expected * 100.0
             );
-            if let Some(g) = effective_gamma {
-                text.push_str(&format!(" That is an effective gamma of {g:.2} at this level (sRGB ≈ 2.2)."));
+            if let Some(level) = req.encoded_gray_level().filter(|l| (0.02..0.98).contains(l))
+                && rel > 0.0
+            {
+                let measured = rel.ln() / level.ln();
+                let intended = expected.ln() / level.ln();
+                text.push_str(&format!(
+                    " That is an effective gamma of {measured:.2} at this level ({space} intends {intended:.2} here)."
+                ));
             }
             out.push(Insight::new("Tone curve", text, Tone::Info));
         }
         return out;
     }
 
-    let Some(target) = req.srgb_xy() else {
+    let Some(target) = req.target_xy() else {
         return out;
     };
     let du_v = xy.to_uv().distance(target.to_uv());
 
-    // Saturation: distance from white in u′v′, measured vs the sRGB target.
+    // Saturation: distance from white in u′v′, measured vs the target.
     let w = D65.to_uv();
     let (m, t) = (xy.to_uv(), target.to_uv());
     let sat_ratio = m.distance(w) / t.distance(w).max(1e-9);
@@ -260,26 +247,74 @@ fn compare_with_request(xyz: Xyz, xy: Xy, req: Requested, white: Option<Xyz>) ->
         hue_shift += 360.0;
     }
 
-    let verdict = if du_v < 0.006 {
-        ("This matches sRGB closely: either the display is close to sRGB, or the content is being color managed.", Tone::Good)
-    } else if sat_ratio > 1.08 {
-        ("More saturated than sRGB intends. Typical of a wide-gamut display showing sRGB values without color management.", Tone::Warning)
-    } else if sat_ratio < 0.92 {
-        ("Less saturated than sRGB intends: the display's gamut is smaller than sRGB here.", Tone::Warning)
-    } else {
-        ("Similar saturation to sRGB but a different hue.", Tone::Warning)
-    };
+    let (verdict, tone) = verdict(req, mode, du_v, sat_ratio);
     out.push(Insight::new(
-        "Versus sRGB",
+        "Versus requested color",
         format!(
-            "Interpreted as sRGB, ({}, {}, {}) should be at xy ({:.4}, {:.4}). Measured \
-             Δu′v′ = {du_v:.4}, saturation {:.0}% of the sRGB target, hue rotated by \
-             {hue_shift:+.1}°. {}",
-            req.rgb[0], req.rgb[1], req.rgb[2], target.x, target.y, sat_ratio * 100.0, verdict.0
+            "As {space}, {} should be at xy ({:.4}, {:.4}). Measured Δu′v′ = {du_v:.4}, \
+             saturation {:.0}% of the target, hue rotated by {hue_shift:+.1}°. {verdict}",
+            req.label(),
+            target.x,
+            target.y,
+            sat_ratio * 100.0,
         ),
-        verdict.1,
+        tone,
     ));
     out
+}
+
+/// The plain-language conclusion of a color comparison. Depends on which
+/// path the color took and on what the OS does to that path.
+fn verdict(req: PatchColor, mode: Option<ColorMode>, du_v: f64, sat_ratio: f64) -> (&'static str, Tone) {
+    let untagged = req.is_untagged();
+    let managed = mode.map(ColorMode::manages_untagged);
+    if du_v < 0.006 {
+        let text = match (untagged, managed) {
+            (true, Some(true)) => {
+                "Matches sRGB. Windows color management read the 8-bit value as sRGB and \
+                 converted it for this panel, so even a wide-gamut panel measures as sRGB here. \
+                 Use a Display P3 or Rec.2020 color (scRGB path) to see the panel's full gamut."
+            }
+            (true, Some(false)) => {
+                "Matches sRGB closely, with no OS color management on this display: the \
+                 panel's own primary is close to sRGB's."
+            }
+            (true, None) => {
+                "Matches sRGB closely: either the panel's primaries are close to sRGB, or \
+                 something (the OS or the app) is color managing."
+            }
+            (false, _) => "Matches the requested color: the display can show it, and the path is color managed.",
+        };
+        return (text, Tone::Good);
+    }
+    if sat_ratio > 1.08 {
+        let text = match (untagged, managed) {
+            (true, Some(true)) => {
+                "More saturated than sRGB intends, although Windows color management is on. The \
+                 display's color profile may not describe the panel accurately."
+            }
+            (true, _) => {
+                "More saturated than sRGB intends. Typical of a wide-gamut panel showing 8-bit \
+                 values without color management: the value drives the panel's own, wider primary."
+            }
+            (false, _) => {
+                "More saturated than requested. The OS conversion or the display's profile may \
+                 not match the panel."
+            }
+        };
+        return (text, Tone::Warning);
+    }
+    if sat_ratio < 0.92 {
+        let text = if untagged {
+            "Less saturated than sRGB intends: the display's gamut is smaller than sRGB in this direction."
+        } else {
+            "Less saturated than requested: this color lies outside what the display can show, \
+             so it was clipped to the panel's limit. The measurement shows how far the panel \
+             reaches in this direction."
+        };
+        return (text, Tone::Warning);
+    }
+    ("Similar saturation to the request, but a different hue.", Tone::Warning)
 }
 
 #[cfg(test)]
@@ -289,7 +324,7 @@ mod tests {
     #[test]
     fn white_gets_cct_not_wavelength() {
         let ctx = Context::new();
-        let insights = explain(&ctx, D65.to_xyz(120.0), None, None);
+        let insights = explain(&ctx, D65.to_xyz(120.0), None, None, None);
         assert!(insights.iter().any(|i| i.heading == "Color temperature"));
         assert!(!insights.iter().any(|i| i.heading == "Dominant wavelength"));
     }
@@ -298,8 +333,8 @@ mod tests {
     fn wide_gamut_red_is_flagged_as_oversaturated() {
         let ctx = Context::new();
         let p3_red = RgbSpace::display_p3().red.to_xyz(50.0);
-        let insights = explain(&ctx, p3_red, Some(Requested { rgb: [255, 0, 0] }), None);
-        let versus = insights.iter().find(|i| i.heading == "Versus sRGB").unwrap();
+        let insights = explain(&ctx, p3_red, Some(PatchColor::Untagged8([255, 0, 0])), None, Some(ColorMode::Sdr));
+        let versus = insights.iter().find(|i| i.heading == "Versus requested color").unwrap();
         assert_eq!(versus.tone, Tone::Warning);
         assert!(versus.text.contains("More saturated"), "{}", versus.text);
     }
@@ -307,9 +342,23 @@ mod tests {
     #[test]
     fn exact_srgb_red_matches() {
         let ctx = Context::new();
-        let insights = explain(&ctx, Xy::new(0.64, 0.33).to_xyz(50.0), Some(Requested { rgb: [255, 0, 0] }), None);
-        let versus = insights.iter().find(|i| i.heading == "Versus sRGB").unwrap();
+        let insights = explain(&ctx, Xy::new(0.64, 0.33).to_xyz(50.0), Some(PatchColor::Untagged8([255, 0, 0])), None, Some(ColorMode::AutoColorManaged));
+        let versus = insights.iter().find(|i| i.heading == "Versus requested color").unwrap();
         assert_eq!(versus.tone, Tone::Good);
+        assert!(versus.text.contains("Windows color management"), "{}", versus.text);
+    }
+
+    #[test]
+    fn rec2020_red_on_p3_panel_is_clipped() {
+        let ctx = Context::new();
+        let p3_red = RgbSpace::display_p3().red.to_xyz(50.0);
+        let req = PatchColor::Encoded {
+            space: crate::color::patch_color::StandardSpace::Rec2020,
+            rgb: [1.0, 0.0, 0.0],
+        };
+        let insights = explain(&ctx, p3_red, Some(req), None, Some(ColorMode::AutoColorManaged));
+        let versus = insights.iter().find(|i| i.heading == "Versus requested color").unwrap();
+        assert!(versus.text.contains("clipped"), "{}", versus.text);
     }
 
     #[test]
@@ -317,7 +366,7 @@ mod tests {
         let ctx = Context::new();
         let white = D65.to_xyz(200.0);
         let gray = D65.to_xyz(200.0 * (128.0f64 / 255.0).powf(2.2));
-        let insights = explain(&ctx, gray, Some(Requested { rgb: [128, 128, 128] }), Some(white));
+        let insights = explain(&ctx, gray, Some(PatchColor::Untagged8([128, 128, 128])), Some(white), None);
         let tone = insights.iter().find(|i| i.heading == "Tone curve").unwrap();
         assert!(tone.text.contains("gamma of 2.20"), "{}", tone.text);
     }
@@ -325,7 +374,7 @@ mod tests {
     #[test]
     fn darkness_is_explained() {
         let ctx = Context::new();
-        let insights = explain(&ctx, Xyz::default(), None, None);
+        let insights = explain(&ctx, Xyz::default(), None, None, None);
         assert!(insights.iter().any(|i| i.tone == Tone::Warning));
     }
 }

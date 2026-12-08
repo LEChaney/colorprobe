@@ -99,7 +99,10 @@ const TOPICS: &[Topic] = &[
                  mixing mostly its red with a little green and blue. Color management does \
                  that conversion. Without it, the app's (255, 0, 0) simply drives the \
                  display's own red at full power, and you see the more saturated native red. \
-                 The Probe tab shows exactly this when you measure a red patch.",
+                 On Windows with Auto Color Management or HDR on, Windows does the conversion \
+                 for every app, so 8-bit red measures as sRGB red. To see the panel's own red \
+                 there, ask for a color beyond it (Rec.2020 red on the patch's scRGB path): \
+                 Windows clips it to the panel's limit.",
             ),
         ],
     },
@@ -252,28 +255,47 @@ const TOPICS: &[Topic] = &[
     Topic {
         id: "colormanagement",
         title: "Is an app color managed? How to test it",
-        summary: "Compare what an app shows for sRGB red with this app's raw patch.",
+        summary: "What Windows does to colors, and how to tell whether an app color manages.",
         sections: &[
             (
-                "What this app's patch window does",
-                "The patch window writes your RGB values straight to the screen without any \
-                 color management. So measuring it tells you the display's native response: \
-                 (255, 0, 0) shows the display's own red primary.",
+                "Two ways to send a color",
+                "Almost every app sends 8-bit values with no color space attached. A few \
+                 (games, browsers, photo editors in HDR or wide-color mode) send scRGB: 16-bit \
+                 floating point, linear light, with sRGB's primaries and white, where values \
+                 below 0 or above 1 reach colors outside sRGB. Display P3 red, for example, \
+                 is about (1.22, −0.04, −0.02) in scRGB. The patch window can do both: \
+                 \"8-bit\" or \"Wide (scRGB)\".",
+            ),
+            (
+                "What Windows does with them",
+                "Each display runs in one of three modes, and the Probe tab shows which. \
+                 SDR: 8-bit values go to the panel unchanged, so on a wide-gamut panel (255, 0, 0) \
+                 is the panel's own, more saturated red; scRGB is clipped to sRGB. Auto Color \
+                 Management (ACM): Windows composes the desktop in scRGB and converts it to the \
+                 panel's primaries using the display's color profile. 8-bit values without a \
+                 color space are assumed to be sRGB, so they look (and measure) like sRGB even \
+                 on a wide-gamut panel; scRGB can use the panel's whole gamut. HDR: like ACM, \
+                 and 8-bit content is shown at the \"SDR content brightness\" level, while \
+                 scRGB 1.0 means 80 cd/m² (this app rescales so 1.0 stays at SDR white).",
+            ),
+            (
+                "Measuring the panel's native gamut",
+                "Under ACM or HDR, 8-bit primaries measure as sRGB's, which hides how wide the \
+                 panel really is. Ask for a color beyond the panel instead: Rec.2020 red on the \
+                 scRGB path lies outside every real panel, so Windows clips it to the panel's \
+                 own red. The Display check does this for you, and in SDR mode the same values \
+                 clip to full red, so it measures the native gamut in every mode.",
             ),
             (
                 "Testing another app",
                 "Open an sRGB red image or page in the other app, put the sensor on it, and \
                  press \"Measure\" in the Probe tab with \"Patch window\" off, entering the \
-                 value that app is showing. If that app is color managed and the display is \
-                 wide gamut, its red will measure close to sRGB red (0.64, 0.33). If not, it \
-                 will match this app's raw red patch instead.",
-            ),
-            (
-                "Windows specifics",
-                "Windows 11 can color manage the whole desktop (\"Automatic color \
-                 management\") and, in HDR mode, maps SDR content into the HDR signal using \
-                 the \"SDR content brightness\" slider. Either changes what this app's raw \
-                 patch looks like, which is exactly what you can now measure.",
+                 value that app is showing and the display the sensor is on. On a wide-gamut \
+                 display in SDR mode, a color-managed app's red measures close to sRGB red \
+                 (0.64, 0.33), and an unmanaged app's red matches this app's 8-bit red patch. \
+                 Under ACM or HDR, Windows manages 8-bit content anyway, so every app's sRGB \
+                 red should measure as sRGB; there the interesting test is whether an app that \
+                 claims wide color (e.g. a P3 image) really goes beyond sRGB.",
             ),
         ],
     },

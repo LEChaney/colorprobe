@@ -4,13 +4,17 @@
 //! * [`app`] — application state, event handling and the top bar.
 //! * [`probe_tab`], [`check_tab`], [`sensor_tab`], [`learn_tab`] — one module per tab.
 //! * [`diagram`] — the chromaticity diagram widget.
-//! * [`patch`] — the separate solid-color patch window.
+//! * [`patch`] — controls the solid-color patch window from the app.
+//! * [`patch_window`] — the patch window process itself (8-bit or scRGB output).
+//! * [`patch_protocol`] — the text messages between the two.
 
 pub mod app;
 pub mod check_tab;
 pub mod diagram;
 pub mod learn_tab;
 pub mod patch;
+pub mod patch_protocol;
+pub mod patch_window;
 pub mod probe_tab;
 pub mod screenshot;
 pub mod sensor_tab;
@@ -22,8 +26,8 @@ pub fn run() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("colorprobe")
             .with_inner_size([1250.0, 850.0]),
-        // Dithering adds ±½ code value of noise to smooth gradients. We want
-        // the patch to be exactly the requested RGB value, so turn it off.
+        // Dithering adds ±½ code value of noise to smooth gradients. Keep the
+        // color swatches in the UI exact.
         dithering: false,
         ..Default::default()
     };

@@ -73,7 +73,7 @@ pub fn summarize(ctx: &Context, check: &DisplayCheck) -> Vec<Insight> {
             ),
             if du_v < 0.004 { Tone::Good } else { Tone::Warning },
         ));
-        out.extend(super::reading::explain(ctx, check.white, None, None).into_iter().filter(|i| i.heading == "Color temperature"));
+        out.extend(super::reading::explain(ctx, check.white, None, None, None).into_iter().filter(|i| i.heading == "Color temperature"));
     }
 
     if let Some(native) = check.triangle() {
@@ -98,9 +98,10 @@ pub fn summarize(ctx: &Context, check: &DisplayCheck) -> Vec<Insight> {
             "Gamut coverage",
             format!(
                 "{}.\n\nIf sRGB coverage is ~100% and the display area is far larger than \
-                 sRGB, the panel is wide gamut: unmanaged sRGB content will look \
-                 oversaturated on it. If the triangle matches sRGB almost exactly, the display \
-                 (or Windows) is clamping to sRGB.",
+                 sRGB, the panel is wide gamut: sRGB content will look oversaturated on it \
+                 unless something (the app, or Windows ACM / HDR) color manages it. If the \
+                 triangle matches sRGB almost exactly, the panel itself (or a monitor sRGB \
+                 mode) is limited to sRGB.",
                 lines.join(".\n")
             ),
             Tone::Info,

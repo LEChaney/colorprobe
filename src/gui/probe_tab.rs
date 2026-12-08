@@ -3,13 +3,15 @@
 
 use egui::{Color32, RichText, Ui};
 
+use crate::color::patch_color::{PatchColor, StandardSpace};
 use crate::color::temperature;
+use crate::platform::{ColorMode, DisplayInfo};
 use crate::explain::reading::{Insight, Tone};
 use crate::session::UnlockPolicy;
 
 use super::app::{App, DeviceState, Purpose};
 use super::diagram::{self, DiagramContent, Marker};
-use super::patch::PRESETS;
+use super::patch::{PRESETS_8BIT, PRESETS_WIDE};
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     egui::Panel::left("probe_controls")
@@ -32,39 +34,9 @@ fn controls(app: &mut App, ui: &mut Ui) {
     ui.checkbox(&mut app.patch.open, "Show the patch window")
         .on_hover_text("A separate window filled with the color below. Drag it to any display; double-click for fullscreen.");
     if app.patch.open {
-        ui.horizontal(|ui| {
-            ui.label("Color:");
-            ui.color_edit_button_srgb(&mut app.patch.rgb);
-            let [r, g, b] = &mut app.patch.rgb;
-            for v in [r, g, b] {
-                ui.add(egui::DragValue::new(v).range(0..=255));
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            for (name, rgb) in PRESETS {
-                let [r, g, b] = *rgb;
-                let swatch = RichText::new("■").color(Color32::from_rgb(r, g, b));
-                if ui.button(swatch).on_hover_text(*name).clicked() {
-                    app.patch.rgb = *rgb;
-                }
-            }
-        });
-        ui.small("Values go to the screen without color management, so you measure the display's native response.");
+        patch_controls(app, ui);
     } else {
-        ui.label("Put the sensor on anything on screen (e.g. another app's red).");
-        let mut known = app.external_rgb.is_some();
-        ui.checkbox(&mut known, "I know the RGB value shown there");
-        if known {
-            let rgb = app.external_rgb.get_or_insert([255, 0, 0]);
-            ui.horizontal(|ui| {
-                for v in rgb.iter_mut() {
-                    ui.add(egui::DragValue::new(v).range(0..=255));
-                }
-            });
-            ui.small("Treated as sRGB, so you can see whether that app color-manages.");
-        } else {
-            app.external_rgb = None;
-        }
+        external_controls(app, ui);
     }
 
     ui.add_space(8.0);
@@ -85,7 +57,7 @@ fn controls(app: &mut App, ui: &mut Ui) {
         .on_hover_text("Dim channels are re-measured by timing edges (period mode). Slower, but far less noisy in the dark.");
 
     if let Some(last) = app.probes.last() {
-        let is_whiteish = last.requested.is_some_and(|r| r.rgb == [255, 255, 255]);
+        let is_whiteish = last.requested.is_some_and(|r| r.is_white());
         let label = if is_whiteish { "Use this as the white reference" } else { "Use last reading as white reference" };
         if ui.button(label).on_hover_text("Grays are then compared against this white to check the tone curve.").clicked() {
             app.white_reference = Some(last.measurement.xyz);
@@ -98,6 +70,206 @@ fn controls(app: &mut App, ui: &mut Ui) {
     ui.add_space(8.0);
     ui.heading("3. Spectral correction");
     calibration_picker(app, ui);
+}
+
+/// Choosing the patch color: the 8-bit path or the scRGB (wide) path.
+fn patch_controls(app: &mut App, ui: &mut Ui) {
+    let mut wide = !app.patch.color.is_untagged();
+    ui.horizontal(|ui| {
+        ui.label("Output:");
+        ui.selectable_value(&mut wide, false, "8-bit")
+            .on_hover_text("Ordinary 8-bit values with no color space, like almost every app. Windows treats them as sRGB when ACM or HDR is on.");
+        ui.selectable_value(&mut wide, true, "Wide (scRGB)")
+            .on_hover_text("16-bit linear scRGB, the route Windows apps use for colors beyond sRGB. Pick sRGB, Display P3 or Rec.2020 values below.");
+    });
+    if wide != !app.patch.color.is_untagged() {
+        app.patch.set_wide(wide);
+    }
+
+    match &mut app.patch.color {
+        PatchColor::Untagged8(rgb) => {
+            ui.horizontal(|ui| {
+                ui.label("Color:");
+                ui.color_edit_button_srgb(rgb);
+                for v in rgb.iter_mut() {
+                    ui.add(egui::DragValue::new(v).range(0..=255));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (name, preset) in PRESETS_8BIT {
+                    let [r, g, b] = *preset;
+                    let swatch = RichText::new("■").color(Color32::from_rgb(r, g, b));
+                    if ui.button(swatch).on_hover_text(*name).clicked() {
+                        *rgb = *preset;
+                    }
+                }
+            });
+        }
+        color => wide_controls(color, ui),
+    }
+    if app.patch.scrgb_supported == Some(false) && !app.patch.color.is_untagged() {
+        ui.colored_label(
+            Color32::from_rgb(220, 140, 0),
+            "This GPU/driver can't present scRGB, so wide colors are clipped to sRGB.",
+        );
+    }
+    ui.horizontal(|ui| {
+        let label = if app.patch.fullscreen { "Leave fullscreen" } else { "Fullscreen" };
+        if ui.button(label).clicked() {
+            let on = !app.patch.fullscreen;
+            app.patch.set_fullscreen(on);
+        }
+    });
+    if let Some(e) = &app.patch.error {
+        ui.colored_label(Color32::from_rgb(220, 60, 40), e);
+    }
+
+    ui.add_space(4.0);
+    match &app.patch.display {
+        Some(d) => display_mode_note(ui, "The patch is on", d, app.patch.color),
+        None => {
+            ui.small("Waiting for the patch window to report its display…");
+        }
+    }
+}
+
+/// Space picker, value editors and presets for the scRGB path.
+fn wide_controls(color: &mut PatchColor, ui: &mut Ui) {
+    const RAW: &str = "Raw scRGB (linear)";
+    let current = match color {
+        PatchColor::Encoded { space, .. } => space.name(),
+        _ => RAW,
+    };
+    let mut choice: Option<Option<StandardSpace>> = None;
+    egui::ComboBox::from_label("color space")
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            for space in StandardSpace::ALL {
+                if ui.selectable_label(current == space.name(), space.name()).clicked() {
+                    choice = Some(Some(space));
+                }
+            }
+            if ui.selectable_label(current == RAW, RAW).clicked() {
+                choice = Some(None);
+            }
+        });
+    match choice {
+        // Switching space keeps the numbers, so "red" stays "red" in the new space.
+        Some(Some(space)) => {
+            let rgb = match *color {
+                PatchColor::Encoded { rgb, .. } => rgb,
+                other => other.to_scrgb().map(|v| v.clamp(0.0, 1.0)),
+            };
+            *color = PatchColor::Encoded { space, rgb };
+        }
+        Some(None) => *color = PatchColor::ScRgb(color.to_scrgb()),
+        None => {}
+    }
+
+    match color {
+        PatchColor::Encoded { space, rgb } => {
+            ui.horizontal(|ui| {
+                for v in rgb.iter_mut() {
+                    ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (name, preset) in PRESETS_WIDE {
+                    let swatch_color = PatchColor::Encoded { space: *space, rgb: *preset }.preview_srgb8();
+                    let swatch = RichText::new("■").color(Color32::from_rgb(swatch_color[0], swatch_color[1], swatch_color[2]));
+                    if ui.button(swatch).on_hover_text(*name).clicked() {
+                        *rgb = *preset;
+                    }
+                }
+            });
+            ui.small(format!(
+                "Encoded {} values (0–1), converted to scRGB for Windows: {}.",
+                space.name(),
+                format_scrgb(PatchColor::Encoded { space: *space, rgb: *rgb }.to_scrgb())
+            ));
+        }
+        PatchColor::ScRgb(rgb) => {
+            ui.horizontal(|ui| {
+                for v in rgb.iter_mut() {
+                    ui.add(egui::DragValue::new(v).range(-1.0..=12.5).speed(0.005).fixed_decimals(3));
+                }
+            });
+            ui.small(
+                "Linear light with sRGB primaries; 1.0 = SDR white. Negative values and values \
+                 above 1 ask for colors outside sRGB.",
+            );
+        }
+        PatchColor::Untagged8(_) => {}
+    }
+}
+
+fn format_scrgb([r, g, b]: [f64; 3]) -> String {
+    format!("({r:.3}, {g:.3}, {b:.3})")
+}
+
+/// Pointing the sensor at another app.
+fn external_controls(app: &mut App, ui: &mut Ui) {
+    ui.label("Put the sensor on anything on screen (e.g. another app's red).");
+    let mut known = app.external_rgb.is_some();
+    ui.checkbox(&mut known, "I know the 8-bit RGB value shown there");
+    if known {
+        let rgb = app.external_rgb.get_or_insert([255, 0, 0]);
+        ui.horizontal(|ui| {
+            for v in rgb.iter_mut() {
+                ui.add(egui::DragValue::new(v).range(0..=255));
+            }
+        });
+        ui.small("Compared against sRGB, so you can see whether the app or Windows color-manages it.");
+    } else {
+        app.external_rgb = None;
+    }
+
+    if !app.displays.is_empty() {
+        let selected = app
+            .sensor_display
+            .as_deref()
+            .and_then(|n| app.displays.iter().find(|d| d.device_name == n))
+            .map_or("not set".to_owned(), DisplayInfo::short_name);
+        let mut pick = None;
+        egui::ComboBox::from_label("sensor is on")
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                for d in &app.displays {
+                    if ui.selectable_label(app.sensor_display.as_deref() == Some(&d.device_name), d.short_name()).clicked() {
+                        pick = Some(d.device_name.clone());
+                    }
+                }
+            });
+        if pick.is_some() {
+            app.sensor_display = pick;
+        }
+        if let Some(d) = app.measured_display().cloned() {
+            let request = app.current_request().unwrap_or_default();
+            display_mode_note(ui, "That display is", &d, request);
+        }
+    }
+}
+
+/// One line saying how Windows treats the display, with the details on hover.
+fn display_mode_note(ui: &mut Ui, prefix: &str, d: &DisplayInfo, color: PatchColor) {
+    let mode_color = match d.mode {
+        ColorMode::Sdr => Color32::GRAY,
+        ColorMode::AutoColorManaged | ColorMode::Hdr => Color32::from_rgb(60, 120, 200),
+    };
+    let line = format!("{prefix} {}: {}", d.short_name(), d.mode.label());
+    ui.label(RichText::new(line).color(mode_color)).on_hover_text(d.mode.explanation());
+    if d.mode == ColorMode::Hdr
+        && let Some(n) = d.sdr_white_nits
+    {
+        ui.small(format!("SDR white is set to {n:.0} cd/m²; scRGB values are scaled by {:.2}.", d.scrgb_scale()));
+    }
+    let consequence = match (d.mode.manages_untagged(), color.is_untagged()) {
+        (true, true) => "8-bit values here are treated as sRGB and converted for the panel, so you'll measure sRGB colors, not the panel's own primaries.",
+        (false, true) => "8-bit values drive the panel directly, so you'll measure the panel's own primaries.",
+        (true, false) => "scRGB colors are converted for the panel; colors beyond its gamut are clipped to its limits.",
+        (false, false) => "Without color management, scRGB colors outside sRGB are clipped to sRGB.",
+    };
+    ui.small(consequence);
 }
 
 fn locked_help(app: &mut App, ui: &mut Ui) {
@@ -185,14 +357,18 @@ fn results(app: &mut App, ui: &mut Ui) {
             }
         }
         if let Some(r) = last.requested {
-            let [cr, cg, cb] = r.rgb;
+            let [cr, cg, cb] = r.preview_srgb8();
             ui.label(RichText::new("■").size(28.0).color(Color32::from_rgb(cr, cg, cb)));
-            ui.label(format!("RGB {cr}, {cg}, {cb}"));
+            ui.label(r.label());
         }
     });
     ui.small(format!(
-        "XYZ = {:.3}, {:.3}, {:.3} · calibration: {}",
-        xyz.x, xyz.y, xyz.z, last.calibration
+        "XYZ = {:.3}, {:.3}, {:.3} · calibration: {}{}",
+        xyz.x,
+        xyz.y,
+        xyz.z,
+        last.calibration,
+        last.display.as_ref().map(|d| format!(" · display: {d}")).unwrap_or_default()
     ));
     if last.measurement.reading.saturated {
         ui.colored_label(Color32::from_rgb(220, 60, 40), "Sensor near saturation: this reading is unreliable.");
@@ -217,7 +393,7 @@ fn diagram_with_history(app: &App, ui: &mut Ui) {
     for (i, p) in app.probes.iter().enumerate() {
         let Some(xy) = p.measurement.xyz.xy() else { continue };
         let newest = i + 1 == n;
-        let rgb = p.requested.map(|r| r.rgb).unwrap_or([255, 255, 255]);
+        let rgb = p.requested.map(|r| r.preview_srgb8()).unwrap_or([255, 255, 255]);
         markers.push(Marker {
             xy,
             label: if newest { "measured".into() } else { String::new() },
@@ -225,10 +401,12 @@ fn diagram_with_history(app: &App, ui: &mut Ui) {
             color: Color32::from_rgb(rgb[0], rgb[1], rgb[2]).gamma_multiply(if newest { 1.0 } else { 0.5 }),
         });
     }
-    if let Some(target) = app.probes.last().and_then(|p| p.requested).and_then(|r| r.srgb_xy()) {
+    if let Some(req) = app.probes.last().and_then(|p| p.requested)
+        && let Some(target) = req.target_xy()
+    {
         markers.push(Marker {
             xy: target,
-            label: "sRGB target".into(),
+            label: format!("{} target", req.space_name()),
             hollow: true,
             color: Color32::BLACK,
         });
@@ -248,13 +426,13 @@ fn diagram_with_history(app: &App, ui: &mut Ui) {
 
 fn history_table(app: &App, ui: &mut Ui) {
     egui::Grid::new("history").striped(true).show(ui, |ui| {
-        for h in ["#", "RGB", "cd/m²", "x", "y", "calibration"] {
+        for h in ["#", "requested", "cd/m²", "x", "y", "display", "calibration"] {
             ui.strong(h);
         }
         ui.end_row();
         for (i, p) in app.probes.iter().enumerate().rev() {
             ui.label(format!("{}", i + 1));
-            ui.label(p.requested.map(|r| format!("{:?}", r.rgb)).unwrap_or_else(|| "—".into()));
+            ui.label(p.requested.map(|r| r.label()).unwrap_or_else(|| "—".into()));
             ui.label(format!("{:.2}", p.measurement.xyz.y));
             match p.measurement.xyz.xy() {
                 Some(xy) => {
@@ -266,6 +444,7 @@ fn history_table(app: &App, ui: &mut Ui) {
                     ui.label("—");
                 }
             }
+            ui.label(p.display.as_deref().unwrap_or("—"));
             ui.label(&p.calibration);
             ui.end_row();
         }

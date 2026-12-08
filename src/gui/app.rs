@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use egui::{Color32, RichText};
 
 use crate::color::calibration::{Calibration, CalibrationSource};
+use crate::color::patch_color::{PatchColor, StandardSpace};
 use crate::color::ccss;
 use crate::color::rgb_space::RgbSpace;
 use crate::color::xyz::Xyz;
@@ -15,7 +16,8 @@ use crate::device::Identity;
 use crate::device::eeprom::SensorCurves;
 use crate::device::measure::MeasureSettings;
 use crate::explain::display_check::DisplayCheck;
-use crate::explain::reading::{self, Insight, Requested};
+use crate::explain::reading::{self, Insight};
+use crate::platform::{self, ColorMode, DisplayInfo};
 use crate::session::{Measurement, UnlockPolicy};
 
 use super::patch::Patch;
@@ -40,7 +42,9 @@ pub enum Tab {
 
 /// One finished probe, with its explanation.
 pub struct Probe {
-    pub requested: Option<Requested>,
+    pub requested: Option<PatchColor>,
+    /// The display the reading was taken on, if known.
+    pub display: Option<String>,
     pub measurement: Measurement,
     pub calibration: String,
     pub insights: Vec<Insight>,
@@ -49,17 +53,23 @@ pub struct Probe {
 /// What an outstanding measurement request is for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Purpose {
-    Probe { requested: Option<Requested> },
+    Probe { requested: Option<PatchColor> },
     CheckStep,
 }
 
 /// The patches of a display check, in order.
-pub const CHECK_STEPS: [(&str, [u8; 3]); 5] = [
-    ("White", [255, 255, 255]),
-    ("Black", [0, 0, 0]),
-    ("Red", [255, 0, 0]),
-    ("Green", [0, 255, 0]),
-    ("Blue", [0, 0, 255]),
+///
+/// They go out as scRGB so they get past Windows color management: the
+/// primaries ask for Rec.2020's, which lie outside any real panel, so each one
+/// is clipped to the panel's own primary. With no color management the same
+/// values clip to plain full red, green and blue. Either way the check
+/// measures the panel's native gamut.
+pub const CHECK_STEPS: [(&str, PatchColor); 5] = [
+    ("White", PatchColor::ScRgb([1.0, 1.0, 1.0])),
+    ("Black", PatchColor::ScRgb([0.0, 0.0, 0.0])),
+    ("Red", PatchColor::Encoded { space: StandardSpace::Rec2020, rgb: [1.0, 0.0, 0.0] }),
+    ("Green", PatchColor::Encoded { space: StandardSpace::Rec2020, rgb: [0.0, 1.0, 0.0] }),
+    ("Blue", PatchColor::Encoded { space: StandardSpace::Rec2020, rgb: [0.0, 0.0, 1.0] }),
 ];
 
 /// Progress through a display check.
@@ -86,6 +96,11 @@ pub struct App {
     /// When the patch window is off, the RGB value another app is showing
     /// (so the probe can compare against it). `None` = unknown.
     pub external_rgb: Option<[u8; 3]>,
+    /// When the patch window is off, the display the sensor is on (GDI name).
+    pub sensor_display: Option<String>,
+    /// All displays and their color modes, refreshed now and then.
+    pub displays: Vec<DisplayInfo>,
+    displays_checked: Instant,
     pub settings: MeasureSettings,
     pub continuous: bool,
     pub probes: Vec<Probe>,
@@ -110,6 +125,16 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let worker = Worker::spawn(move || ctx.request_repaint());
         worker.send(Request::Connect(UnlockPolicy::UserKeysOnly));
+        let tour = Tour::from_env();
+        let mut patch = Patch::default();
+        if tour.is_some() {
+            // Show the wide-gamut controls in the tour's screenshots.
+            patch.open = true;
+            patch.color = PatchColor::Encoded {
+                space: StandardSpace::Rec2020,
+                rgb: [1.0, 0.0, 0.0],
+            };
+        }
         App {
             worker,
             explain: reading::Context::new(),
@@ -123,8 +148,11 @@ impl App {
             ccss_files: ccss::discover_files(),
             error: None,
             tab: Tab::Probe,
-            patch: Patch::default(),
+            patch,
             external_rgb: None,
+            sensor_display: None,
+            displays: platform::displays(),
+            displays_checked: Instant::now(),
             settings: MeasureSettings::default(),
             continuous: false,
             probes: Vec::new(),
@@ -134,7 +162,7 @@ impl App {
             check: None,
             last_check: None,
             learn_topic: 0,
-            tour: Tour::from_env(),
+            tour,
             screenshot_status: Default::default(),
             info: None,
         }
@@ -164,12 +192,26 @@ impl App {
     }
 
     /// What the probe should compare against right now.
-    pub fn current_request(&self) -> Option<Requested> {
+    pub fn current_request(&self) -> Option<PatchColor> {
         if self.patch.open {
-            Some(Requested { rgb: self.patch.rgb })
+            Some(self.patch.color)
         } else {
-            self.external_rgb.map(|rgb| Requested { rgb })
+            self.external_rgb.map(PatchColor::Untagged8)
         }
+    }
+
+    /// The display being measured: the patch window's, or the one the user picked.
+    pub fn measured_display(&self) -> Option<&DisplayInfo> {
+        if self.patch.open {
+            self.patch.display.as_ref()
+        } else {
+            let name = self.sensor_display.as_deref()?;
+            self.displays.iter().find(|d| d.device_name == name)
+        }
+    }
+
+    fn measured_mode(&self) -> Option<ColorMode> {
+        self.measured_display().map(|d| d.mode)
     }
 
     pub fn measure(&mut self, purpose: Purpose) {
@@ -188,7 +230,7 @@ impl App {
 
     pub fn start_display_check(&mut self) {
         self.patch.open = true;
-        self.patch.rgb = CHECK_STEPS[0].1;
+        self.patch.color = CHECK_STEPS[0].1;
         self.check = Some(CheckRun {
             step: 0,
             results: Vec::new(),
@@ -244,9 +286,16 @@ impl App {
         self.pending = None;
         match purpose {
             Purpose::Probe { requested } => {
-                let insights = reading::explain(&self.explain, measurement.xyz, requested, self.white_reference);
+                let insights = reading::explain(
+                    &self.explain,
+                    measurement.xyz,
+                    requested,
+                    self.white_reference,
+                    self.measured_mode(),
+                );
                 self.probes.push(Probe {
                     requested,
+                    display: self.measured_display().map(DisplayInfo::short_name),
                     measurement,
                     calibration: self.calibration_label(),
                     insights,
@@ -265,7 +314,7 @@ impl App {
         run.step += 1;
         run.waiting = false;
         if run.step < CHECK_STEPS.len() {
-            self.patch.rgb = CHECK_STEPS[run.step].1;
+            self.patch.color = CHECK_STEPS[run.step].1;
             run.measure_after = Instant::now() + Duration::from_millis(800);
             return;
         }
@@ -280,7 +329,7 @@ impl App {
         self.white_reference = Some(check.white);
         self.last_check = Some(check);
         self.check = None;
-        self.patch.rgb = [255, 255, 255];
+        self.patch.color = PatchColor::ScRgb([1.0, 1.0, 1.0]);
     }
 
     /// Drive the display check and continuous mode forward.
@@ -397,7 +446,11 @@ impl eframe::App for App {
         self.handle_events();
         let ctx = ui.ctx().clone();
         self.tick(&ctx);
-        self.patch.show(&ctx);
+        self.patch.update(&ctx);
+        if self.displays_checked.elapsed() > Duration::from_secs(3) {
+            self.displays = platform::displays();
+            self.displays_checked = Instant::now();
+        }
         self.run_tour(&ctx);
 
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));

@@ -734,8 +734,12 @@ dependencies = [
  "egui",
  "hidapi",
  "image",
+ "pollster",
  "rfd",
  "thiserror 2.0.21",
+ "wgpu",
+ "windows",
+ "winit",
 ]
 
 [[package]]

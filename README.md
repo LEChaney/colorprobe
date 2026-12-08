@@ -24,9 +24,14 @@ Display Pro HL on Windows 11.
   sRGB values unmanaged; matching sRGB means something is converting colors for
   you; a Rec.2020 color that falls short shows where the panel's gamut ends.
 * **Characterize a display.** The Display check measures white, black, red,
-  green and blue (sent so they reach the panel's native primaries even under
-  Auto Color Management or HDR), then reports peak brightness, contrast, white point, gamut
-  coverage of sRGB / P3 / Rec.2020, and whether the primaries add up.
+  green and blue, then reports peak brightness, contrast, white point, gamut
+  coverage of sRGB / P3 / Rec.2020, and whether the primaries add up. Each
+  primary is requested as an scRGB color far outside any panel's gamut, so
+  Windows' conversion clamps it to exactly the panel's full red, green or blue
+  even under Auto Color Management or HDR. It is then requested again twice as
+  far out, and the check confirms both readings agree. Optionally the check
+  switches ACM off for its duration (and back on afterwards), so white and
+  black are the panel's own too.
 * **Understand the instrument.** The Sensor tab shows the raw sensor
   frequencies, the calibration matrix and this unit's factory-measured sensor
   curves next to the human eye's curves. The gap between the two is the reason
@@ -172,8 +177,9 @@ parsing, calibration fitting and the explanation logic).
 * The ambient-light (diffuser) mode is detected but not supported.
 * Tested on Windows 11 only; Linux/macOS should work via hidapi but are
   untested. The display color-mode detection is Windows-only.
-* The Display check assumes Windows clips out-of-gamut scRGB colors to the
-  panel's limits (rather than compressing them) when finding native primaries.
+* A swapchain can't opt out of Windows color management (there is no DXGI
+  pass-through color space), which is why native primaries are found by
+  clamping. The Display check flags any primary whose two readings disagree.
 
 ## Credits
 

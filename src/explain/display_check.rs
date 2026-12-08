@@ -5,6 +5,7 @@ use crate::color::gamut::{self, Triangle};
 use crate::color::rgb_space::RgbSpace;
 use crate::color::temperature::D65;
 use crate::color::xyz::Xyz;
+use crate::platform::ColorMode;
 
 use super::reading::{Context, Insight, Tone, describe_luminance};
 
@@ -16,7 +17,17 @@ pub struct DisplayCheck {
     pub red: Xyz,
     pub green: Xyz,
     pub blue: Xyz,
+    /// How far (Δu′v′) red, green and blue moved when the check asked again
+    /// for a color twice as far outside the panel's gamut. Small = the
+    /// readings are the panel's true corners.
+    pub primary_drift: Option<[f64; 3]>,
+    /// How the OS treated the display during the check, if known.
+    pub mode: Option<ColorMode>,
 }
+
+/// Below this drift (Δu′v′) a primary counts as the panel's true corner.
+/// About the repeatability of the instrument on a saturated primary.
+pub const CORNER_TOLERANCE: f64 = 0.002;
 
 impl DisplayCheck {
     /// The display's native gamut triangle, if all primaries gave light.
@@ -76,6 +87,56 @@ pub fn summarize(ctx: &Context, check: &DisplayCheck) -> Vec<Insight> {
         out.extend(super::reading::explain(ctx, check.white, None, None, None).into_iter().filter(|i| i.heading == "Color temperature"));
     }
 
+    if let Some(drift) = check.primary_drift {
+        let moved: Vec<String> = ["red", "green", "blue"]
+            .iter()
+            .zip(drift)
+            .filter(|(_, d)| *d > CORNER_TOLERANCE)
+            .map(|(name, d)| format!("{name} moved by Δu′v′ {d:.4}"))
+            .collect();
+        let worst = drift.iter().copied().fold(0.0, f64::max);
+        let (text, tone) = if moved.is_empty() {
+            (
+                format!(
+                    "Each primary was measured twice, the second time asking for a color twice as \
+                     far outside the panel's gamut. The readings agree (largest change Δu′v′ \
+                     {worst:.4}), so the panel was driven to its full red, green and blue: these \
+                     are its native primaries, not an approximation."
+                ),
+                Tone::Good,
+            )
+        } else {
+            (
+                format!(
+                    "Asking for a color further outside the gamut changed the result: {}. That \
+                     primary may not have reached the panel's corner (for example if the OS \
+                     compresses out-of-gamut colors instead of clipping them). The diagram uses \
+                     the further-out reading.",
+                    moved.join(", ")
+                ),
+                Tone::Warning,
+            )
+        };
+        out.push(Insight::new("Native primaries", text, tone));
+    }
+
+    match check.mode {
+        Some(ColorMode::AutoColorManaged) => out.push(Insight::new(
+            "Auto color management was on",
+            "The primaries above are still the panel's own (they were pushed past its gamut \
+             edge), but white and black went through Windows' conversion. To see the panel's \
+             untouched white, tick \"Switch ACM off during the check\".",
+            Tone::Info,
+        )),
+        Some(ColorMode::Hdr) => out.push(Insight::new(
+            "HDR was on",
+            "White is the SDR white level Windows chose (the \"SDR content brightness\" \
+             slider), not the panel's peak.",
+            Tone::Info,
+        )),
+        Some(ColorMode::Sdr) | None => {}
+    }
+
     if let Some(native) = check.triangle() {
         let lines: Vec<String> = RgbSpace::references()
             .iter()
@@ -124,6 +185,8 @@ mod tests {
             red: col([1.0, 0.0, 0.0]),
             green: col([0.0, 1.0, 0.0]),
             blue: col([0.0, 0.0, 1.0]),
+            primary_drift: Some([0.0005, 0.001, 0.0008]),
+            mode: Some(ColorMode::Sdr),
         }
     }
 
@@ -137,5 +200,17 @@ mod tests {
         assert!(get("Contrast").text.contains("1000:1"));
         let coverage = &get("Gamut coverage").text;
         assert!(coverage.contains("sRGB: 100% covered"), "{coverage}");
+        assert_eq!(get("Native primaries").tone, Tone::Good);
+    }
+
+    #[test]
+    fn drifting_primary_is_flagged() {
+        let ctx = Context::new();
+        let mut check = srgb_display();
+        check.primary_drift = Some([0.0005, 0.006, 0.0008]);
+        let out = summarize(&ctx, &check);
+        let native = out.iter().find(|i| i.heading == "Native primaries").unwrap();
+        assert_eq!(native.tone, Tone::Warning);
+        assert!(native.text.contains("green moved"), "{}", native.text);
     }
 }

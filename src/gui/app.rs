@@ -9,6 +9,7 @@ use egui::{Color32, RichText};
 
 use crate::color::calibration::{Calibration, CalibrationSource};
 use crate::color::patch_color::{PatchColor, StandardSpace};
+use crate::color::xyz::Xy;
 use crate::color::ccss;
 use crate::color::rgb_space::RgbSpace;
 use crate::color::xyz::Xyz;
@@ -59,17 +60,26 @@ pub enum Purpose {
 
 /// The patches of a display check, in order.
 ///
-/// They go out as scRGB so they get past Windows color management: the
-/// primaries ask for Rec.2020's, which lie outside any real panel, so each one
-/// is clipped to the panel's own primary. With no color management the same
-/// values clip to plain full red, green and blue. Either way the check
-/// measures the panel's native gamut.
-pub const CHECK_STEPS: [(&str, PatchColor); 5] = [
+/// They go out as scRGB so they get past Windows color management. Each
+/// primary asks for a color far outside every real panel (one channel high,
+/// the other two strongly negative). Windows converts it to the panel's own
+/// RGB and clamps each channel to 0–1, which leaves exactly full red (or green,
+/// or blue) of the panel. With no color management the same values clamp to
+/// plain full red, green and blue. Either way the check measures the panel's
+/// native primaries.
+///
+/// The last three steps ask again, twice as far out. If the panel's corner
+/// was reached, the two readings agree; that is the check that the clamp
+/// really landed on the corner.
+pub const CHECK_STEPS: [(&str, PatchColor); 8] = [
     ("White", PatchColor::ScRgb([1.0, 1.0, 1.0])),
     ("Black", PatchColor::ScRgb([0.0, 0.0, 0.0])),
-    ("Red", PatchColor::Encoded { space: StandardSpace::Rec2020, rgb: [1.0, 0.0, 0.0] }),
-    ("Green", PatchColor::Encoded { space: StandardSpace::Rec2020, rgb: [0.0, 1.0, 0.0] }),
-    ("Blue", PatchColor::Encoded { space: StandardSpace::Rec2020, rgb: [0.0, 0.0, 1.0] }),
+    ("Red", PatchColor::ScRgb([4.0, -2.0, -2.0])),
+    ("Green", PatchColor::ScRgb([-2.0, 4.0, -2.0])),
+    ("Blue", PatchColor::ScRgb([-2.0, -2.0, 4.0])),
+    ("Red, further out", PatchColor::ScRgb([8.0, -4.0, -4.0])),
+    ("Green, further out", PatchColor::ScRgb([-4.0, 8.0, -4.0])),
+    ("Blue, further out", PatchColor::ScRgb([-4.0, -4.0, 8.0])),
 ];
 
 /// Progress through a display check.
@@ -79,6 +89,8 @@ pub struct CheckRun {
     /// Wait for the display to settle after changing the patch.
     pub measure_after: Instant,
     pub waiting: bool,
+    /// The display's color mode during the check, if known.
+    pub mode: Option<ColorMode>,
 }
 
 pub struct App {
@@ -111,6 +123,10 @@ pub struct App {
     next_tag: u64,
     pub check: Option<CheckRun>,
     pub last_check: Option<DisplayCheck>,
+    /// User option: switch ACM off for the display check, then back on.
+    pub acm_off_during_check: bool,
+    /// A display whose ACM this app switched off and must switch back on.
+    acm_to_restore: Option<String>,
 
     pub learn_topic: usize,
 
@@ -161,6 +177,8 @@ impl App {
             next_tag: 1,
             check: None,
             last_check: None,
+            acm_off_during_check: false,
+            acm_to_restore: None,
             learn_topic: 0,
             tour,
             screenshot_status: Default::default(),
@@ -228,19 +246,56 @@ impl App {
         });
     }
 
+    /// Can ACM be switched off for the check? Only when the patch window is
+    /// on a display that has ACM on.
+    pub fn can_switch_acm_off(&self) -> bool {
+        self.patch.open && self.patch.display.as_ref().is_some_and(|d| d.mode == ColorMode::AutoColorManaged)
+    }
+
     pub fn start_display_check(&mut self) {
+        let mut settle = Duration::from_millis(1500);
+        let mut mode = self.patch.display.as_ref().map(|d| d.mode);
+        if self.acm_off_during_check && self.can_switch_acm_off() {
+            let name = self.patch.display.as_ref().map(|d| d.device_name.clone()).unwrap_or_default();
+            match platform::set_auto_color_management(&name, false) {
+                Ok(()) => {
+                    self.acm_to_restore = Some(name);
+                    mode = Some(ColorMode::Sdr);
+                    // The display briefly reconfigures when the mode changes.
+                    settle = Duration::from_secs(4);
+                }
+                Err(e) => {
+                    self.error = Some(format!("Could not switch ACM off: {e}"));
+                    return;
+                }
+            }
+        }
         self.patch.open = true;
         self.patch.color = CHECK_STEPS[0].1;
         self.check = Some(CheckRun {
             step: 0,
             results: Vec::new(),
-            measure_after: Instant::now() + Duration::from_millis(1500),
+            measure_after: Instant::now() + settle,
             waiting: false,
+            mode,
         });
     }
 
     pub fn cancel_display_check(&mut self) {
         self.check = None;
+        self.restore_acm();
+    }
+
+    /// Switch ACM back on if this app switched it off.
+    fn restore_acm(&mut self) {
+        if let Some(name) = self.acm_to_restore.take()
+            && let Err(e) = platform::set_auto_color_management(&name, true)
+        {
+            self.error = Some(format!(
+                "Could not switch Auto Color Management back on for {name}: {e}. \
+                 Turn it on again in Windows Settings → Display."
+            ));
+        }
     }
 
     pub fn calibration_label(&self) -> String {
@@ -267,7 +322,9 @@ impl App {
                     if tag.is_some() && self.pending.map(|p| p.0) == tag {
                         self.pending = None;
                         self.continuous = false;
-                        self.check = None;
+                        if self.check.take().is_some() {
+                            self.restore_acm();
+                        }
                     }
                     if !self.is_ready() && tag.is_none() {
                         self.device = DeviceState::Disconnected;
@@ -319,16 +376,28 @@ impl App {
             return;
         }
         let r = &run.results;
+        // How far each primary moved when asked for a color twice as far out.
+        let drift = |a: Xyz, b: Xyz| -> Option<f64> {
+            let (a, b): (Xy, Xy) = (a.xy()?, b.xy()?);
+            Some(a.to_uv().distance(b.to_uv()))
+        };
+        let primary_drift = match (drift(r[2], r[5]), drift(r[3], r[6]), drift(r[4], r[7])) {
+            (Some(dr), Some(dg), Some(db)) => Some([dr, dg, db]),
+            _ => None,
+        };
         let check = DisplayCheck {
             white: r[0],
             black: r[1],
-            red: r[2],
-            green: r[3],
-            blue: r[4],
+            red: r[5],
+            green: r[6],
+            blue: r[7],
+            primary_drift,
+            mode: run.mode,
         };
         self.white_reference = Some(check.white);
         self.last_check = Some(check);
         self.check = None;
+        self.restore_acm();
         self.patch.color = PatchColor::ScRgb([1.0, 1.0, 1.0]);
     }
 
@@ -442,6 +511,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        // Never leave the user's display with ACM switched off.
+        self.restore_acm();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.handle_events();
         let ctx = ui.ctx().clone();

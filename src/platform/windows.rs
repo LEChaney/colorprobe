@@ -7,13 +7,15 @@
 //! * the monitor's friendly name;
 //! * the advanced-color state: SDR, wide color (ACM) or HDR;
 //! * the SDR white level used in HDR mode.
+//!
+//! `DisplayConfigSetDeviceInfo` can also switch Auto Color Management on or off.
 
 use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
     DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
     DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO,
     DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL,
-    DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo,
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo,
     GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, LUID};
@@ -35,6 +37,47 @@ struct AdvancedColorInfo2 {
     bits_per_color_channel: u32,
     /// `DISPLAYCONFIG_ADVANCED_COLOR_MODE`: 0 SDR, 1 WCG (ACM), 2 HDR.
     active_color_mode: i32,
+}
+
+/// `DISPLAYCONFIG_DEVICE_INFO_SET_WCG_STATE` (wingdi.h, SDK 10.0.26100).
+const SET_WCG_STATE: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCONFIG_DEVICE_INFO_TYPE(17);
+
+/// `DISPLAYCONFIG_SET_WCG_STATE`: header + a bitfield whose bit 0 is `enableWcg`.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct SetWcgState {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    flags: u32,
+}
+
+/// Switch Auto Color Management (Windows' "wide color gamut" mode) on or off
+/// for the display with this GDI name. This is the same switch as in
+/// Settings → Display, and it stays until changed back.
+pub fn set_auto_color_management(device_name: &str, enabled: bool) -> Result<(), String> {
+    let path = active_paths()
+        .into_iter()
+        .find(|p| {
+            source_name(p.sourceInfo.adapterId, p.sourceInfo.id)
+                .is_some_and(|n| n.eq_ignore_ascii_case(device_name))
+        })
+        .ok_or_else(|| format!("no active display named {device_name}"))?;
+    let target = path.targetInfo;
+    let packet = SetWcgState {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: SET_WCG_STATE,
+            size: std::mem::size_of::<SetWcgState>() as u32,
+            adapterId: target.adapterId,
+            id: target.id,
+        },
+        flags: u32::from(enabled),
+    };
+    // SAFETY: `packet` is a repr(C) request that starts with its header.
+    let status = unsafe { DisplayConfigSetDeviceInfo((&packet as *const SetWcgState).cast()) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!("Windows refused to change the color mode (error {status})"))
+    }
 }
 
 pub fn displays() -> Vec<DisplayInfo> {

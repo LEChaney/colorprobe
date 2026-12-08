@@ -24,13 +24,25 @@ fn contents(app: &mut App, ui: &mut Ui) {
          black reading) and the sensor on the patch.",
     );
     ui.small(
-        "The primaries are sent as Rec.2020 colors on the scRGB path. They lie outside any real \
-         panel, so Windows clips each to the panel's own primary, which gets past Auto Color \
-         Management and HDR (where 8-bit red would measure as sRGB red). With no color \
-         management they clip to plain full red, green and blue. This assumes Windows clips \
-         out-of-gamut colors; if it compressed them instead, the primaries would read slightly \
-         inside the panel's true limits.",
+        "The primaries are sent as scRGB colors far outside any real panel. Windows converts \
+         them to the panel's own RGB and clamps each channel, which leaves exactly the panel's \
+         full red, green or blue, so this measures the native primaries even with Auto Color \
+         Management or HDR on (where 8-bit red would measure as sRGB red). Each primary is then \
+         asked for again, twice as far out; if the two readings agree, the corner was reached.",
     );
+    ui.add_space(4.0);
+    let can_switch = app.can_switch_acm_off();
+    ui.add_enabled(
+        can_switch && app.check.is_none(),
+        egui::Checkbox::new(&mut app.acm_off_during_check, "Switch ACM off during the check (switched back on afterwards)"),
+    )
+    .on_hover_text(
+        "Turns Windows Auto Color Management off for the patch window's display while measuring, \
+         so white and black are the panel's own, untouched by Windows' conversion. It is switched \
+         back on when the check finishes, is cancelled, fails, or the app closes. The screen may \
+         flicker when the mode changes.",
+    )
+    .on_disabled_hover_text("Available when the patch window is open on a display with Auto Color Management on.");
     ui.add_space(6.0);
 
     match app.check.as_ref().map(|run| run.step) {

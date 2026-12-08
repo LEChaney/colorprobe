@@ -113,6 +113,22 @@ pub fn displays() -> Vec<DisplayInfo> {
     }
 }
 
+/// Switch Windows Auto Color Management on or off for one display.
+///
+/// This changes a system setting (the same toggle as in Windows Settings) and
+/// it persists until switched back, so callers must restore it.
+pub fn set_auto_color_management(device_name: &str, enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::set_auto_color_management(device_name, enabled)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_name, enabled);
+        Err("only supported on Windows".into())
+    }
+}
+
 /// The display with this GDI device name, if known.
 pub fn display_named(device_name: &str) -> Option<DisplayInfo> {
     displays().into_iter().find(|d| d.device_name.eq_ignore_ascii_case(device_name))

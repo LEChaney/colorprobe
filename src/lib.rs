@@ -1,0 +1,17 @@
+﻿//! colorprobe: probe what your displays really emit, with an
+//! i1Display Pro family colorimeter, and understand the answer.
+//!
+//! The crate is split by concern:
+//!
+//! * [`device`] — talks to the colorimeter over USB and returns raw sensor
+//!   frequencies. Knows nothing about color science.
+//! * [`color`] — color science: spectra, the CIE observer, XYZ, chromaticity,
+//!   color temperature, RGB color spaces, and computing the sensor-to-XYZ
+//!   calibration matrix (including CCSS spectral corrections).
+//! * [`explain`] — turns numbers into plain-language explanations.
+//! * [`gui`] — the desktop interface.
+
+pub mod color;
+pub mod device;
+pub mod explain;
+pub mod gui;

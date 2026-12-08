@@ -1,0 +1,139 @@
+//! Turning sensor ticks into sensor frequencies.
+//!
+//! Inside the instrument are three light-to-frequency converters, each behind
+//! a different colored filter. Each one outputs a square wave whose
+//! frequency is proportional to how much light reaches it. So "measuring"
+//! means finding three frequencies, in Hz. There are two ways to do that:
+//!
+//! * **Frequency mode** — count edges for a fixed time. Great for bright
+//!   patches (lots of edges, good precision), poor for dark ones (a handful
+//!   of edges means big rounding error).
+//! * **Period mode** — wait for a fixed number of edges and time how long it
+//!   took using the 12 MHz clock. Precise for dark patches, but the wait can
+//!   be long when there is almost no light.
+//!
+//! This module picks between them per channel: measure in frequency mode
+//! first, then re-measure dim channels in period mode.
+//!
+//! The pure helper functions are separate from the code that talks to the
+//! device so they can be unit tested.
+
+use std::time::Duration;
+
+use super::protocol::{CLOCK_HZ, RawTriple};
+
+/// Above this frequency a sensor is close to saturating (≈16 000 cd/m²
+/// according to ArgyllCMS). Readings this high are not trustworthy.
+pub const SATURATION_HZ: f64 = 250_000.0;
+
+/// A frequency-mode count below this is considered too coarse; that channel
+/// is re-measured in period mode.
+pub const MIN_GOOD_EDGES: u32 = 200;
+
+/// Settings for one measurement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeasureSettings {
+    /// Integration time for the frequency-mode pass.
+    pub integration: Duration,
+    /// Longest time we are willing to spend on a dark channel.
+    pub max_dark_time: Duration,
+    /// Re-measure dim channels in period mode.
+    pub adaptive: bool,
+}
+
+impl Default for MeasureSettings {
+    fn default() -> Self {
+        Self {
+            // ArgyllCMS's default. Long enough to average over the refresh
+            // flicker of most displays.
+            integration: Duration::from_millis(200),
+            max_dark_time: Duration::from_secs(3),
+            adaptive: true,
+        }
+    }
+}
+
+/// How a channel's frequency was obtained, for display to the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelMethod {
+    /// Counted `edges` sensor edges during the integration time.
+    Frequency { edges: u32 },
+    /// Timed `edges` sensor edges, which took `ticks` clock ticks.
+    Period { edges: u16, ticks: u32 },
+}
+
+/// The result of one raw measurement: three sensor frequencies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SensorReading {
+    /// Sensor output frequency per channel (R, G, B filter), in Hz.
+    pub hz: [f64; 3],
+    pub methods: [ChannelMethod; 3],
+    /// True when any channel was near saturation.
+    pub saturated: bool,
+}
+
+/// Integration time in 12 MHz clock ticks.
+pub fn duration_to_ticks(d: Duration) -> u32 {
+    (d.as_secs_f64() * CLOCK_HZ).round() as u32
+}
+
+/// Frequency-mode counts to Hz.
+///
+/// The count includes both rising and falling edges, so there are two edges
+/// per cycle of the square wave — hence the factor ½.
+pub fn frequency_mode_hz(edges: u32, integration_s: f64) -> f64 {
+    0.5 * f64::from(edges) / integration_s
+}
+
+/// Period-mode result to Hz: `edges` edges took `ticks` clock ticks.
+pub fn period_mode_hz(edges: u16, ticks: u32) -> f64 {
+    if ticks == 0 {
+        return 0.0;
+    }
+    0.5 * f64::from(edges) * CLOCK_HZ / f64::from(ticks)
+}
+
+/// Choose the number of edges for a period measurement that should take about
+/// `target_s` seconds given an estimated frequency. The device wants an even
+/// count between 2 and 65534.
+pub fn edges_for_target(estimated_hz: f64, target_s: f64) -> u16 {
+    let wanted = (2.0 * estimated_hz * target_s).floor();
+    let clamped = wanted.clamp(2.0, 65534.0) as u16;
+    clamped & !1
+}
+
+/// Which channels need a period-mode re-measurement after a frequency pass.
+pub fn dim_channels(counts: RawTriple) -> [bool; 3] {
+    counts.map(|c| c < MIN_GOOD_EDGES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frequency_conversion() {
+        // 2000 edges in 0.2 s = 1000 cycles in 0.2 s = 5000 Hz.
+        assert_eq!(frequency_mode_hz(2000, 0.2), 5000.0);
+    }
+
+    #[test]
+    fn period_conversion() {
+        // 2 edges (one cycle) in 12 000 ticks (1 ms) = 1000 Hz.
+        assert_eq!(period_mode_hz(2, 12_000), 1000.0);
+        assert_eq!(period_mode_hz(2, 0), 0.0);
+    }
+
+    #[test]
+    fn edge_choice_is_even_and_clamped() {
+        assert_eq!(edges_for_target(0.1, 1.0), 2);
+        assert_eq!(edges_for_target(1e9, 1.0), 65534);
+        assert_eq!(edges_for_target(10.5, 1.0) % 2, 0);
+        assert_eq!(edges_for_target(100.0, 1.0), 200);
+    }
+
+    #[test]
+    fn ticks() {
+        assert_eq!(duration_to_ticks(Duration::from_millis(200)), 2_400_000);
+    }
+}

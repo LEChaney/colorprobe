@@ -151,13 +151,19 @@ fn sdr_report(readings: &[Xyz]) -> String {
         s.push_str("  White measured no brighter than black: the colorimeter is not seeing this device's patches.\n");
         return s;
     }
+    // Below about 0.002 cd/m² the colorimeter reads noise: an OLED's black
+    // is off, so a contrast ratio would be meaningless.
+    let contrast = if black.y < 0.002 {
+        "below what the sensor can read: true black".to_string()
+    } else {
+        format!("contrast {:.0}:1", white.y / black.y)
+    };
     let _ = writeln!(
         s,
-        "  white {:.2} cd/m² at xy {}, black {:.4} cd/m² (contrast {:.0}:1)",
+        "  white {:.2} cd/m² at xy {}, black {:.4} cd/m² ({contrast})",
         white.y,
         fmt_xy(white.xy()),
         black.y,
-        white.y / black.y.max(1e-6)
     );
     let _ = writeln!(s, "  {:>5} {:>10} {:>9} {:>9} {:>9} {:>9} {:>8}", "level", "cd/m²", "% white", "sRGB pw", "2.2", "2.4", "Δu′v′");
     let span = white.y - black.y;

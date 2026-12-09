@@ -305,6 +305,35 @@ pub fn summarize(sources: &DisplaySources, actual: Option<&Description>, hypothe
     out
 }
 
+/// What removing the profile changed, from the sRGB test with and without it.
+pub fn profile_effect(with: &SpaceResult, without: &SpaceResult) -> Insight {
+    let shifts: Vec<f64> = with
+        .patches
+        .iter()
+        .zip(&without.patches)
+        .filter_map(|(a, b)| Some(a.measured_xy?.to_uv().distance(b.measured_xy?.to_uv())))
+        .collect();
+    let mean = shifts.iter().sum::<f64>() / shifts.len().max(1) as f64;
+    let max = shifts.iter().cloned().fold(0.0, f64::max);
+    if max < 0.002 {
+        Insight::new(
+            "Removing the profile changed nothing",
+            format!(
+                "Every color landed in the same place with and without the profile (largest                  shift Δu′v′ {max:.4}, about the instrument's repeatability). Windows was not                  using this profile's primaries or its calibration curve. If the colors also                  don't match the EDID's prediction, Windows or the graphics driver got the                  panel's colorimetry from somewhere else."
+            ),
+            Tone::Info,
+        )
+    } else {
+        Insight::new(
+            "The profile changes the colors",
+            format!(
+                "Without the profile, colors moved by Δu′v′ {mean:.4} on average (up to {max:.4}),                  so Windows was using it."
+            ),
+            Tone::Good,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -106,6 +106,7 @@ fn sources_section(app: &mut App, ui: &mut Ui) {
     }
     if let Some((with, without)) = &app.profile_comparison {
         profile_comparison(with, without, ui);
+        insight_list(ui, &[color_source::profile_effect(with, without)]);
         if let Some(a) = &actual {
             let h = color_source::test_hypotheses(&color_source::candidates(&sources, a), a, without);
             if let Some(best) = h.first() {

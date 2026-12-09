@@ -136,6 +136,8 @@ pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: 
             let without = without?;
             let with = srgb_result.as_ref().expect("measured above");
             print_profile_comparison(with, &without);
+            print_insights(&[color_source::profile_effect(with, &without)]);
+            println!();
             if let Some(a) = &actual {
                 println!("== Which description explains the no-profile run? ==");
                 for h in color_source::test_hypotheses(&color_source::candidates(&sources, a), a, &without) {

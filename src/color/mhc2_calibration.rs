@@ -337,8 +337,11 @@ pub fn passthrough_profile() -> DisplayProfile {
             min_nits: 0.1,
             max_nits: 100.0,
             matrix: mhc2_matrix(&Mat3::IDENTITY),
-            lut_size: 2,
-            luts: [vec![0.0, 1.0], vec![0.0, 1.0], vec![0.0, 1.0]],
+            // Full-size identity curves: Windows appears to ignore an MHC2
+            // tag with tiny (2-entry) curves while still reporting the
+            // profile's primaries, leaving the previous calibration active.
+            lut_size: LUT_SIZE as u32,
+            luts: std::array::from_fn(|_| (0..LUT_SIZE).map(|i| i as f64 / (LUT_SIZE - 1) as f64).collect()),
         },
         note: Some("{'Generator':'colorprobe','Purpose':'pass-through for measuring the bare panel'}".into()),
     }

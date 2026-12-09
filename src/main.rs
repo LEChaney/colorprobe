@@ -275,6 +275,14 @@ fn displays() {
         if let Some(s) = d.acm_supported {
             println!("  ACM:       {}", if s { "supported" } else { "not supported" });
         }
+        match colorprobe::platform::mhc2_capabilities(&d.device_name) {
+            Some(c) if c.supported => println!(
+                "  MHC2:      applied by the driver ({}-entry curves, {}×{} matrix)",
+                c.lut_entries, c.matrix_rows, c.matrix_columns
+            ),
+            Some(_) => println!("  MHC2:      NOT supported by the driver on this display: calibration profiles have no effect"),
+            None => println!("  MHC2:      unknown (Windows didn't answer)"),
+        }
         println!("  {}", d.mode.explanation());
         print_color_sources(&d.device_name);
         println!();

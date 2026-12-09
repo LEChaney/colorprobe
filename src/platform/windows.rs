@@ -436,6 +436,43 @@ pub fn remove_profile_for(device_name: &str, name: &str, hdr: bool) -> Result<()
     .map_err(|e| format!("could not remove {name}: {e}"))
 }
 
+/// `ColorProfileGetDeviceCapabilities` (mscms.dll, icm.h in SDK 10.0.26100): what the
+/// driver says about MHC2 support on one display. Not in the `windows` crate.
+#[link(name = "mscms")]
+unsafe extern "system" {
+    fn ColorProfileGetDeviceCapabilities(
+        scope: WCS_PROFILE_MANAGEMENT_SCOPE,
+        adapter: LUID,
+        source: u32,
+        caps_type: i32,
+        caps: *mut std::ffi::c_void,
+    ) -> i32;
+}
+
+/// Whether the driver applies MHC2 calibration on this display, and the
+/// hardware LUT size and matrix shape it reports.
+pub fn mhc2_capabilities(device_name: &str) -> Option<super::Mhc2Capabilities> {
+    use windows::Win32::UI::ColorSystem::{MicrosoftHardwareColorV2, WCS_DEVICE_MHC2_CAPABILITIES};
+    let path = path_named(device_name)?;
+    let mut caps = WCS_DEVICE_MHC2_CAPABILITIES { Size: std::mem::size_of::<WCS_DEVICE_MHC2_CAPABILITIES>() as u32, ..Default::default() };
+    // SAFETY: `caps` is the documented out-structure with its size filled in.
+    let hr = unsafe {
+        ColorProfileGetDeviceCapabilities(
+            scope_of(&path),
+            path.targetInfo.adapterId,
+            path.sourceInfo.id,
+            MicrosoftHardwareColorV2.0,
+            (&mut caps as *mut WCS_DEVICE_MHC2_CAPABILITIES).cast(),
+        )
+    };
+    (hr >= 0).then(|| super::Mhc2Capabilities {
+        supported: caps.SupportsMhc2.as_bool(),
+        lut_entries: caps.RegammaLutEntryCount,
+        matrix_rows: caps.CscXyzMatrixRows,
+        matrix_columns: caps.CscXyzMatrixColumns,
+    })
+}
+
 /// The display's default HDR ("advanced color") profile, if any.
 pub fn hdr_default_profile(device_name: &str) -> Option<String> {
     use windows::Win32::UI::ColorSystem::CPST_EXTENDED_DISPLAY_COLOR_MODE;

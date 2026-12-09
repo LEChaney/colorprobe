@@ -306,6 +306,31 @@ pub fn remove_profile_for(device_name: &str, name: &str, hdr: bool) -> Result<()
     }
 }
 
+/// What the graphics driver reports about MHC2 calibration on a display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mhc2Capabilities {
+    /// The driver applies MHC2 matrices and curves on this display.
+    pub supported: bool,
+    /// Entries in the hardware's per-channel curves.
+    pub lut_entries: u32,
+    pub matrix_rows: u32,
+    pub matrix_columns: u32,
+}
+
+/// Ask the driver whether it applies MHC2 calibration on this display (in
+/// its current mode).
+pub fn mhc2_capabilities(device_name: &str) -> Option<Mhc2Capabilities> {
+    #[cfg(windows)]
+    {
+        windows::mhc2_capabilities(device_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_name;
+        None
+    }
+}
+
 /// The display's default HDR profile, if any.
 pub fn hdr_default_profile(device_name: &str) -> Option<String> {
     #[cfg(windows)]

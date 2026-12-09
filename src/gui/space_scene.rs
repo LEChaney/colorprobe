@@ -169,6 +169,13 @@ pub struct Camera {
     pub zoom: f32,
 }
 
+impl Camera {
+    /// Straight down the luminance axis.
+    pub fn top() -> Camera {
+        Camera { yaw: 0.0, pitch: std::f32::consts::FRAC_PI_2, zoom: 1.0 }
+    }
+}
+
 impl Default for Camera {
     fn default() -> Camera {
         Camera { yaw: -0.8, pitch: 0.45, zoom: 1.0 }
@@ -176,7 +183,8 @@ impl Default for Camera {
 }
 
 /// Turns plotted coordinates into screen positions. The second axis (Y,
-/// luminance, in most spaces) points up.
+/// luminance, in most spaces) points up; seen from straight above, the
+/// first axis runs right and the third runs up the screen.
 pub struct Projector {
     center: [f64; 3],
     scale: f32,
@@ -207,7 +215,10 @@ impl Projector {
         let (x, y, z) = (
             (p[0] - self.center[0]) as f32,
             (p[1] - self.center[1]) as f32,
-            (p[2] - self.center[2]) as f32,
+            // The third axis points away from the viewer, so looking down
+            // from above shows the first axis to the right and the third
+            // up: in xyY that is the familiar x, y chromaticity diagram.
+            -(p[2] - self.center[2]) as f32,
         );
         // Yaw around the up axis, then pitch around the screen's x axis.
         let (sy, cy) = self.camera.yaw.sin_cos();

@@ -100,9 +100,18 @@ fn controls(ui: &mut Ui, s: &mut SpacesState, have_panel: bool) {
 
     ui.separator();
     ui.label(RichText::new("Drag to rotate, scroll to zoom.").small());
-    if ui.button("Reset view").clicked() {
-        s.camera = Camera::default();
-    }
+    ui.horizontal(|ui| {
+        if ui.button("Reset view").clicked() {
+            s.camera = Camera::default();
+        }
+        if ui
+            .button("View from above")
+            .on_hover_text("Look straight down the luminance axis. In xyY this is the x, y chromaticity diagram.")
+            .clicked()
+        {
+            s.camera = Camera::top();
+        }
+    });
 }
 
 fn view(ui: &mut Ui, s: &mut SpacesState, panel_space: Option<RgbSpace>) {
@@ -110,8 +119,9 @@ fn view(ui: &mut Ui, s: &mut SpacesState, panel_space: Option<RgbSpace>) {
     let (response, painter) = ui.allocate_painter(size, Sense::drag());
     if response.dragged() {
         let d = response.drag_delta();
-        s.camera.yaw -= d.x * 0.01;
-        s.camera.pitch = (s.camera.pitch + d.y * 0.01).clamp(-1.5, 1.5);
+        s.camera.yaw += d.x * 0.01;
+        let limit = std::f32::consts::FRAC_PI_2;
+        s.camera.pitch = (s.camera.pitch + d.y * 0.01).clamp(-limit, limit);
     }
     if response.hovered() {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);

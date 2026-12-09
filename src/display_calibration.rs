@@ -1,0 +1,372 @@
+//! Calibrating a display with an MHC2 profile, as a sequence of measurement
+//! batches. Whoever drives it (the command line or the GUI) shows each
+//! batch's patches, measures them, and hands the readings back; this module
+//! decides what to measure next and changes the display's color profile in
+//! between.
+//!
+//! The run changes the display's default color profile three times, and
+//! [`Flow::abort`] puts the previous default back:
+//!
+//! 1. a temporary pass-through profile, to measure the bare panel;
+//! 2. a first calibrated profile, to see what Windows actually does with it;
+//! 3. the refined calibrated profile, which stays as the default.
+//!
+//! The previous default stays associated with the display, so it can be
+//! chosen again in Settings → Display → Color profile.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::color::icc_write::DisplayProfile;
+use crate::color::matrix::Mat3;
+use crate::color::mhc2_calibration::{self as cal, NativeMeasurements, NativeModel, Reading, Targets, WhiteTarget};
+use crate::color::patch_color::PatchColor;
+use crate::color::temperature::D65;
+use crate::color::xyz::{Xy, Xyz};
+use crate::explain::accuracy::{self, SpaceResult, TestSpace};
+use crate::platform::{self, ColorMode, DisplayInfo};
+
+/// Signal levels (8-bit) measured for each channel of the bare panel.
+const LEVELS: [u8; 19] = [8, 16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 255];
+/// Gray levels checked after calibrating.
+const GRAYS: [u8; 10] = [26, 51, 77, 102, 128, 153, 179, 204, 230, 255];
+/// Time for Windows to load a newly associated profile.
+pub const PROFILE_SETTLE: Duration = Duration::from_secs(4);
+
+/// Patches to show and measure, in order.
+pub struct Batch {
+    /// What this batch is for, for progress displays.
+    pub title: &'static str,
+    pub patches: Vec<(String, PatchColor)>,
+    /// Wait this long before the first patch (a profile was just changed).
+    pub settle_first: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Baseline,
+    Native,
+    Primaries,
+    After,
+    Done,
+}
+
+pub struct Flow {
+    device: String,
+    display_name: String,
+    targets: Targets,
+    pass_name: String,
+    first_name: String,
+    final_name: String,
+    previous: Option<String>,
+    /// Profiles this run installed, in order.
+    installed: Vec<String>,
+    phase: Phase,
+    baseline: Option<SpaceResult>,
+    model: Option<NativeModel>,
+    first: Option<Mat3>,
+    target: Option<Mat3>,
+    report: String,
+}
+
+impl Flow {
+    /// Check the display can be calibrated and return the first batch. With
+    /// `skip_baseline`, this already installs the pass-through profile.
+    pub fn start(display: &DisplayInfo, targets: Targets, skip_baseline: bool) -> Result<(Flow, Batch), String> {
+        match display.mode {
+            ColorMode::AutoColorManaged => {}
+            ColorMode::Hdr => {
+                return Err("This display is in HDR mode. SDR calibration needs it in SDR with Auto Color Management on.".into());
+            }
+            ColorMode::Sdr => {
+                return Err("Auto Color Management is off for this display. Windows only applies MHC2 calibration with \
+                     ACM (or HDR) on: turn it on in Settings → Display, then try again."
+                    .into());
+            }
+        }
+        let stamp = timestamp();
+        let short = display.friendly_name.trim().replace(|c: char| !c.is_ascii_alphanumeric(), "");
+        let short = if short.is_empty() { "display".to_owned() } else { short };
+        let previous = platform::profile_setup(&display.device_name).and_then(|s| s.default_profile);
+        let mut flow = Flow {
+            device: display.device_name.clone(),
+            display_name: display.short_name(),
+            targets,
+            pass_name: format!("colorprobe passthrough {stamp}.icc"),
+            first_name: format!("colorprobe {short} {stamp} (pass 1).icc"),
+            final_name: format!("colorprobe {short} {stamp}.icc"),
+            previous,
+            installed: Vec::new(),
+            phase: Phase::Baseline,
+            baseline: None,
+            model: None,
+            first: None,
+            target: None,
+            report: String::new(),
+        };
+        let _ = writeln!(flow.report, "Calibrating {} to {}", flow.display_name, describe(targets));
+        let _ = writeln!(flow.report, "Previous default profile: {}", flow.previous.as_deref().unwrap_or("none"));
+        if skip_baseline {
+            let batch = flow.begin_native()?;
+            Ok((flow, batch))
+        } else {
+            let batch = Batch { title: "Before: sRGB accuracy", patches: srgb_patches(), settle_first: Duration::from_millis(1500) };
+            Ok((flow, batch))
+        }
+    }
+
+    /// Hand back the readings of the last batch. Returns the next batch, or
+    /// `None` when the calibration is finished. On an error, call [`abort`].
+    ///
+    /// [`abort`]: Flow::abort
+    pub fn advance(&mut self, readings: &[Xyz]) -> Result<Option<Batch>, String> {
+        match self.phase {
+            Phase::Baseline => {
+                self.baseline = Some(accuracy::evaluate(TestSpace::Srgb8, readings, None));
+                self.begin_native().map(Some)
+            }
+            Phase::Native => {
+                let (&black, rest) = readings.split_first().ok_or("no readings")?;
+                let mut ramps: [Vec<Reading>; 3] = Default::default();
+                for (c, ramp) in ramps.iter_mut().enumerate() {
+                    for (i, &level) in LEVELS.iter().enumerate() {
+                        let xyz = *rest.get(c * LEVELS.len() + i).ok_or("missing readings")?;
+                        ramp.push(Reading { code: f64::from(level) / 255.0, xyz });
+                    }
+                }
+                let model = NativeModel::from_measurements(&NativeMeasurements { black, ramps })?;
+                self.report.push_str(&model_report(&model, self.targets));
+                let target = cal::target_matrix(&model, self.targets.white);
+                let first = cal::initial_matrix(&model, &target);
+                let profile = cal::calibrated_profile(&model, self.targets, &first, "colorprobe calibration (pass 1)".into());
+                let name = self.first_name.clone();
+                self.install_as_default(&name, &profile)?;
+                self.model = Some(model);
+                self.first = Some(first);
+                self.target = Some(target);
+                self.phase = Phase::Primaries;
+                let mut patches = vec![("black".to_owned(), PatchColor::Untagged8([0, 0, 0]))];
+                for (c, name) in ["sRGB red", "sRGB green", "sRGB blue"].iter().enumerate() {
+                    let mut rgb = [0u8; 3];
+                    rgb[c] = 255;
+                    patches.push(((*name).to_owned(), PatchColor::Untagged8(rgb)));
+                }
+                Ok(Some(Batch { title: "Checking how Windows applies it", patches, settle_first: PROFILE_SETTLE }))
+            }
+            Phase::Primaries => {
+                let [black, r, g, b] = readings else { return Err("expected 4 readings".into()) };
+                let col = |p: &Xyz| [p.x - black.x, p.y - black.y, p.z - black.z];
+                let measured = Mat3::from_columns(col(r), col(g), col(b));
+                let (Some(model), Some(first), Some(target)) = (&self.model, &self.first, &self.target) else {
+                    return Err("calibration state lost".into());
+                };
+                let refined =
+                    cal::refine_matrix(first, &measured, target).ok_or("measured primaries are not independent")?;
+                let _ = writeln!(self.report, "Matrix after pass 1:\n{}\nRefined:\n{}", fmt_mat(first), fmt_mat(&refined));
+                let profile = cal::calibrated_profile(model, self.targets, &refined, format!("colorprobe calibration {}", timestamp()));
+                let name = self.final_name.clone();
+                self.install_as_default(&name, &profile)?;
+                self.phase = Phase::After;
+                let mut patches = srgb_patches();
+                patches.extend(GRAYS.iter().map(|&l| (format!("gray {l}"), PatchColor::Untagged8([l; 3]))));
+                Ok(Some(Batch { title: "After: sRGB accuracy and gray ramp", patches, settle_first: PROFILE_SETTLE }))
+            }
+            Phase::After => {
+                let n = accuracy::test_patches(TestSpace::Srgb8).len();
+                if readings.len() < n + GRAYS.len() {
+                    return Err("missing readings".into());
+                }
+                let after = accuracy::evaluate(TestSpace::Srgb8, &readings[..n], None);
+                let grays: Vec<(f64, Xyz)> =
+                    GRAYS.iter().zip(&readings[n..]).map(|(&l, &xyz)| (f64::from(l) / 255.0, xyz)).collect();
+                self.finish(&after, &grays);
+                Ok(None)
+            }
+            Phase::Done => Ok(None),
+        }
+    }
+
+    /// Put the previous default profile back and remove what this run
+    /// installed. Safe to call at any point, also more than once.
+    pub fn abort(&mut self) {
+        if self.phase == Phase::Done {
+            return;
+        }
+        if !self.installed.is_empty()
+            && let Some(p) = &self.previous
+            && let Err(e) = platform::add_default_profile(&self.device, p)
+        {
+            let _ = writeln!(self.report, "Could not restore {p} as the default: {e}. Pick it in Settings → Display → Color profile.");
+        }
+        for name in std::mem::take(&mut self.installed) {
+            let _ = platform::remove_profile(&self.device, &name);
+            let _ = platform::uninstall_profile(&name);
+        }
+        self.phase = Phase::Done;
+    }
+
+    /// What the run found so far (complete once [`advance`] returns `None`).
+    ///
+    /// [`advance`]: Flow::advance
+    pub fn report(&self) -> &str {
+        &self.report
+    }
+
+    /// The final profile's file, kept in `./calibrations`.
+    pub fn final_profile_path(&self) -> Option<PathBuf> {
+        save_path(&self.final_name).ok()
+    }
+
+    fn begin_native(&mut self) -> Result<Batch, String> {
+        let name = self.pass_name.clone();
+        self.install_as_default(&name, &cal::passthrough_profile())?;
+        self.phase = Phase::Native;
+        let mut patches = vec![("black".to_owned(), PatchColor::Untagged8([0, 0, 0]))];
+        for (c, channel) in ["red", "green", "blue"].iter().enumerate() {
+            for &level in &LEVELS {
+                let mut rgb = [0u8; 3];
+                rgb[c] = level;
+                patches.push((format!("{channel} {level}"), PatchColor::Untagged8(rgb)));
+            }
+        }
+        Ok(Batch { title: "Measuring the bare panel", patches, settle_first: PROFILE_SETTLE })
+    }
+
+    fn finish(&mut self, after: &SpaceResult, grays: &[(f64, Xyz)]) {
+        // Only the final profile stays.
+        for name in self.installed.iter().filter(|n| **n != self.final_name) {
+            let _ = platform::remove_profile(&self.device, name);
+            let _ = platform::uninstall_profile(name);
+        }
+        self.installed.retain(|n| *n == self.final_name);
+        let _ = writeln!(self.report, "\n== Calibrated: {} ==", self.final_name);
+        if let Some(b) = &self.baseline {
+            self.report.push_str(&space_report("Before", b));
+        }
+        self.report.push_str(&space_report("After", after));
+        self.report.push_str(&gray_report(grays, self.targets));
+        if let Some(b) = &self.baseline {
+            let (wb, wa) = (accuracy::averages(b), accuracy::averages(after));
+            let _ = writeln!(self.report, "Average sRGB ΔE00: before {:.2}, after {:.2}", wb.0, wa.0);
+        }
+        let _ = writeln!(
+            self.report,
+            "\nThe new profile is the default for {}. Your previous default ({}) is still associated: \
+             pick it in Settings → Display → Color profile to switch back.",
+            self.display_name,
+            self.previous.as_deref().unwrap_or("none")
+        );
+        self.phase = Phase::Done;
+    }
+
+    /// Write `profile` to a file, install it, and make it the display's default.
+    fn install_as_default(&mut self, name: &str, profile: &DisplayProfile) -> Result<(), String> {
+        let path = save_path(name).map_err(|e| e.to_string())?;
+        std::fs::write(&path, profile.to_bytes()).map_err(|e| format!("writing {}: {e}", path.display()))?;
+        platform::install_profile(&path)?;
+        self.installed.push(name.to_owned());
+        platform::add_default_profile(&self.device, name)?;
+        Ok(())
+    }
+}
+
+/// "gamma 2.2, D65 white" and the like.
+pub fn describe(targets: Targets) -> String {
+    let tone = match targets.tone {
+        crate::color::rgb_space::TransferFunction::Srgb => "the piecewise sRGB curve".to_owned(),
+        crate::color::rgb_space::TransferFunction::Gamma(g) => format!("gamma {g}"),
+        other => format!("{other:?}"),
+    };
+    let white = match targets.white {
+        WhiteTarget::D65 => "D65 white",
+        WhiteTarget::Native => "the panel's native white",
+    };
+    format!("{tone}, {white}")
+}
+
+fn srgb_patches() -> Vec<(String, PatchColor)> {
+    accuracy::test_patches(TestSpace::Srgb8).into_iter().map(|p| (p.name.to_owned(), p.color)).collect()
+}
+
+/// Where profile files are written before installing (a copy stays there).
+fn save_path(name: &str) -> std::io::Result<PathBuf> {
+    let dir = std::env::current_dir()?.join("calibrations");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.join(name))
+}
+
+fn fmt_xy(xy: Option<Xy>) -> String {
+    xy.map_or("—".into(), |xy| format!("{:.4},{:.4}", xy.x, xy.y))
+}
+
+fn model_report(model: &NativeModel, targets: Targets) -> String {
+    let mut s = String::from("\n== Bare panel ==\n");
+    let white = model.white();
+    let _ = writeln!(s, "  black  {:8.3} cd/m²  xy {}", model.black.y, fmt_xy(model.black.xy()));
+    for (name, p) in ["red", "green", "blue"].iter().zip(model.primaries) {
+        let _ = writeln!(s, "  {name:<6} {:8.3} cd/m²  xy {}", p.y, fmt_xy(p.xy()));
+    }
+    let _ = writeln!(s, "  white  {:8.3} cd/m²  xy {}", white.y, fmt_xy(white.xy()));
+    for (name, curve) in ["red", "green", "blue"].iter().zip(&model.curves) {
+        let gammas: Vec<String> =
+            [0.25, 0.5, 0.75].iter().map(|&v| format!("{:.2}", curve.light(v).ln() / f64::ln(v))).collect();
+        let _ = writeln!(s, "  {name:<6} effective gamma at 25/50/75%: {}", gammas.join(" / "));
+    }
+    let target = Xyz::from_array(cal::target_matrix(model, targets.white).apply([1.0; 3]));
+    let _ = writeln!(s, "  calibrated white: {:.1} cd/m² at xy {}", target.y, fmt_xy(target.xy()));
+    s
+}
+
+fn space_report(when: &str, r: &SpaceResult) -> String {
+    let mut s = format!("== {when}: {} ==\n", r.space.name());
+    let _ = writeln!(s, "  {:<12} {:>15} {:>15} {:>16} {:>7}", "patch", "target xy", "measured xy", "Y % (target)", "ΔE00");
+    for p in &r.patches {
+        let _ = writeln!(
+            s,
+            "  {:<12} {:>15} {:>15} {:>7.1} ({:>5.1}) {:>7.2}{}",
+            p.patch.name,
+            fmt_xy(p.target_xy),
+            fmt_xy(p.measured_xy),
+            p.measured_y * 100.0,
+            p.target_y * 100.0,
+            p.delta_e,
+            if p.reproducible { "" } else { "  beyond panel" }
+        );
+    }
+    s
+}
+
+fn gray_report(grays: &[(f64, Xyz)], targets: Targets) -> String {
+    let mut s = String::from("== Gray ramp ==\n");
+    let Some(&(_, white)) = grays.last() else { return s };
+    let want_white = match targets.white {
+        WhiteTarget::D65 => D65,
+        WhiteTarget::Native => white.xy().unwrap_or(D65),
+    };
+    let _ = writeln!(s, "  {:<6} {:>9} {:>10} {:>10} {:>15} {:>8}", "level", "cd/m²", "% white", "% target", "xy", "Δu′v′");
+    for &(v, xyz) in grays {
+        let target = targets.tone.decode(v) * 100.0;
+        let duv = xyz.uv().map_or(f64::NAN, |uv| uv.distance(want_white.to_uv()));
+        let _ = writeln!(
+            s,
+            "  {:<6.0} {:>9.3} {:>10.2} {:>10.2} {:>15} {:>8.4}",
+            v * 255.0,
+            xyz.y,
+            xyz.y / white.y * 100.0,
+            target,
+            fmt_xy(xyz.xy()),
+            duv
+        );
+    }
+    s
+}
+
+fn fmt_mat(m: &Mat3) -> String {
+    m.0.iter().map(|r| format!("  {:+.5} {:+.5} {:+.5}", r[0], r[1], r[2])).collect::<Vec<_>>().join("\n")
+}
+
+/// UTC timestamp for file names, to the minute.
+fn timestamp() -> String {
+    crate::web_probe::suite::file_stamp()
+}

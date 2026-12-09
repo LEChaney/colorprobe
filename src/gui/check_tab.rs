@@ -44,11 +44,73 @@ fn contents(app: &mut App, ui: &mut Ui) {
 
     ui.add_space(8.0);
     ui.separator();
+    calibrate_section(app, ui);
+
+    ui.add_space(8.0);
+    ui.separator();
     hdr_section(app, ui);
 
     ui.add_space(8.0);
     ui.separator();
     sources_section(app, ui);
+}
+
+// ----- MHC2 calibration --------------------------------------------------------
+
+fn calibrate_section(app: &mut App, ui: &mut Ui) {
+    use crate::color::mhc2_calibration::WhiteTarget;
+    use crate::color::rgb_space::TransferFunction;
+
+    ui.heading("Calibrate (SDR, Auto Color Management)");
+    ui.label(
+        "Measures the bare panel, then builds and installs an MHC2 profile so Windows corrects its \
+         gamut, white and tone curve. For a display in SDR with Auto Color Management on.",
+    );
+    ui.small(
+        "Changes this display's default color profile: it installs a temporary pass-through profile, \
+         a first calibration, then the final one. Your current default stays in the list (Settings → \
+         Display → Color profile) and is put back if the run fails or you cancel. Quit vendor tools \
+         such as XPPen ColorMaster first: they can re-apply their own profile. About 110 patches, 3 minutes.",
+    );
+    let running = app.display_cal.is_some();
+    ui.add_enabled_ui(!running && app.check.is_none(), |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Tone:");
+            let tone = &mut app.cal_targets.tone;
+            ui.selectable_value(tone, TransferFunction::Gamma(2.2), "gamma 2.2")
+                .on_hover_text("What most SDR content was made on, and what Apple devices do in typical light.");
+            ui.selectable_value(tone, TransferFunction::Srgb, "piecewise sRGB")
+                .on_hover_text("The sRGB standard's curve: lighter shadows than 2.2.");
+            ui.selectable_value(tone, TransferFunction::Gamma(2.4), "gamma 2.4")
+                .on_hover_text("BT.1886 on an OLED: for dark-room video work.");
+        });
+        ui.horizontal(|ui| {
+            ui.label("White:");
+            let white = &mut app.cal_targets.white;
+            ui.selectable_value(white, WhiteTarget::D65, "D65");
+            ui.selectable_value(white, WhiteTarget::Native, "panel's own")
+                .on_hover_text("Full brightness, colors adapted to the panel's white.");
+        });
+        ui.checkbox(&mut app.cal_skip_baseline, "Skip the \"before\" accuracy check");
+    });
+    let acm = app.patch.display.as_ref().is_some_and(|d| d.mode == crate::platform::ColorMode::AutoColorManaged);
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(can_start(app) && acm, egui::Button::new(RichText::new("Calibrate this display").strong()))
+            .clicked()
+        {
+            app.request_run(super::app::PendingRun::Calibrate);
+        }
+        if !acm {
+            ui.small("Needs the patch window on a display in SDR with Auto Color Management on.");
+        }
+    });
+    if let Some(report) = app.display_cal_report.clone() {
+        if ui.button("Copy report").clicked() {
+            ui.ctx().copy_text(report.clone());
+        }
+        ui.monospace(report);
+    }
 }
 
 // ----- Windows' own HDR path --------------------------------------------------

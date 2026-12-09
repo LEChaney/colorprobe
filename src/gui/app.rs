@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 use egui::{Color32, RichText};
 
 use crate::color::calibration::{Calibration, CalibrationSource};
+use crate::color::mhc2_calibration::{Targets, WhiteTarget};
+use crate::color::rgb_space::TransferFunction;
+use crate::display_calibration;
 use crate::color::patch_color::{PatchColor, StandardSpace};
 use crate::color::{ccss, ccss_match};
 use crate::explain::color_source::DisplaySources;
@@ -80,6 +83,8 @@ pub enum RunKind {
     NoProfile,
     /// SDR white, then a luminance ladder in absolute scRGB (HDR mode only).
     HdrLadder,
+    /// One batch of an MHC2 display calibration ([`App::display_cal`]).
+    Calibrate,
 }
 
 /// Progress through a display check or accuracy test.
@@ -104,6 +109,7 @@ pub enum PendingRun {
     ProfileComparison,
     WebRun,
     HdrLadder,
+    Calibrate,
 }
 
 pub struct App {
@@ -149,6 +155,13 @@ pub struct App {
     pub last_accuracy_mode: Option<ColorMode>,
     /// Report of the last Windows HDR ladder.
     pub hdr_ladder_report: Option<String>,
+    /// The MHC2 calibration in progress, if any.
+    pub display_cal: Option<display_calibration::Flow>,
+    /// What the calibration aims for, and whether to measure "before".
+    pub cal_targets: Targets,
+    pub cal_skip_baseline: bool,
+    /// Report of the last calibration (finished or failed).
+    pub display_cal_report: Option<String>,
     /// Which space's accuracy results are shown.
     pub accuracy_view: usize,
     /// User option: switch ACM off for the display check, then back on.
@@ -225,6 +238,10 @@ impl App {
             last_accuracy: Vec::new(),
             last_accuracy_mode: None,
             hdr_ladder_report: None,
+            display_cal: None,
+            cal_targets: Targets { white: WhiteTarget::D65, tone: TransferFunction::Gamma(2.2) },
+            cal_skip_baseline: false,
+            display_cal_report: None,
             accuracy_view: 0,
             acm_off_during_check: false,
             acm_to_restore: None,
@@ -339,6 +356,59 @@ impl App {
         self.start_run(RunKind::Native, steps, settle, mode);
     }
 
+    /// Start an MHC2 calibration of the patch window's display.
+    pub fn start_display_calibration(&mut self) {
+        let Some(display) = self.patch.display.clone() else {
+            self.error = Some("Open the patch window on the display to calibrate first.".into());
+            return;
+        };
+        match display_calibration::Flow::start(&display, self.cal_targets, self.cal_skip_baseline) {
+            Ok((flow, batch)) => {
+                self.display_cal = Some(flow);
+                self.display_cal_report = None;
+                self.start_run(RunKind::Calibrate, batch.patches, batch.settle_first, Some(display.mode));
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Stop a calibration in progress and put the previous profile back.
+    fn abort_display_calibration(&mut self) {
+        if let Some(mut flow) = self.display_cal.take() {
+            flow.abort();
+            self.display_cal_report = Some(format!("{}
+Cancelled: the previous profile is the default again.", flow.report()));
+        }
+    }
+
+    /// A calibration batch finished: hand over the readings, start the next.
+    fn on_calibration_batch(&mut self, results: Vec<Xyz>) {
+        let mode = self.patch.display.as_ref().map(|d| d.mode);
+        let correction = self.calibration_label();
+        let Some(flow) = self.display_cal.as_mut() else { return };
+        match flow.advance(&results) {
+            Ok(Some(batch)) => self.start_run(RunKind::Calibrate, batch.patches, batch.settle_first, mode),
+            Ok(None) => {
+                let report = format!("Spectral correction: {correction}\n{}", flow.report());
+                if let Some(path) = flow.final_profile_path() {
+                    let txt = path.with_extension("txt");
+                    if std::fs::write(&txt, &report).is_ok() {
+                        self.info = Some(format!("Calibration finished. Report saved to {}", txt.display()));
+                    }
+                }
+                self.display_cal = None;
+                self.display_cal_report = Some(report);
+                self.patch.color = PatchColor::ScRgb([1.0, 1.0, 1.0]);
+            }
+            Err(e) => {
+                flow.abort();
+                self.display_cal_report = Some(format!("{}\nFailed: {e}. The previous profile is the default again.", flow.report()));
+                self.display_cal = None;
+                self.error = Some(format!("Calibration failed: {e}"));
+            }
+        }
+    }
+
     /// Is the patch window on a display in Windows HDR mode?
     pub fn patch_display_is_hdr(&self) -> bool {
         self.patch.display.as_ref().is_some_and(|d| d.mode == ColorMode::Hdr)
@@ -422,6 +492,7 @@ impl App {
 
     pub fn cancel_display_check(&mut self) {
         self.check = None;
+        self.abort_display_calibration();
         self.restore_acm();
         self.restore_profiles();
     }
@@ -501,6 +572,7 @@ impl App {
             PendingRun::ProfileComparison => self.start_profile_comparison(),
             PendingRun::WebRun => self.start_web_run(),
             PendingRun::HdrLadder => self.start_hdr_ladder(),
+            PendingRun::Calibrate => self.start_display_calibration(),
         }
     }
 
@@ -576,6 +648,7 @@ impl App {
                         self.continuous = false;
                         if self.check.take().is_some() {
                             self.restore_acm();
+                            self.abort_display_calibration();
                         }
                         self.web.run = None;
                     }
@@ -627,6 +700,12 @@ impl App {
         if run.step < run.steps.len() {
             self.patch.color = run.steps[run.step].1;
             run.measure_after = Instant::now() + Duration::from_millis(800);
+            return;
+        }
+        if matches!(run.kind, RunKind::Calibrate) {
+            let results = std::mem::take(&mut run.results);
+            self.check = None;
+            self.on_calibration_batch(results);
             return;
         }
         if matches!(run.kind, RunKind::HdrLadder) {
@@ -860,6 +939,7 @@ impl eframe::App for App {
         // Never leave the user's display with ACM switched off or without its profiles.
         self.restore_acm();
         self.restore_profiles();
+        self.abort_display_calibration();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

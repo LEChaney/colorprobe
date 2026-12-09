@@ -208,6 +208,52 @@ pub fn restore_profiles(device_name: &str, setup: &ProfileSetup) -> Result<(), S
     }
 }
 
+/// The default profile reported in the per-user and the system-wide scope.
+pub fn defaults_by_scope(device_name: &str) -> (Option<String>, Option<String>) {
+    #[cfg(windows)]
+    {
+        windows::defaults_by_scope(device_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_name;
+        (None, None)
+    }
+}
+
+/// Temporarily make an installed profile the display's default; the
+/// returned value puts the previous default back (see [`undo_test_profile`]).
+pub fn set_test_profile(device_name: &str, name: &str) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let previous = windows::profile_setup(device_name).and_then(|s| s.default_profile);
+        windows::add_default_profile(device_name, name)?;
+        Ok(previous)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_name, name);
+        Err("only supported on Windows".into())
+    }
+}
+
+/// Remove the test profile and make `previous` the default again.
+pub fn undo_test_profile(device_name: &str, name: &str, previous: Option<&str>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::remove_profile(device_name, name)?;
+        if let Some(p) = previous {
+            windows::add_default_profile(device_name, p)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_name, name, previous);
+        Err("only supported on Windows".into())
+    }
+}
+
 /// Keep the screen on (no display sleep or screensaver) while the calling
 /// thread lives. Measurements of a sleeping screen are meaningless.
 pub fn keep_display_awake() {

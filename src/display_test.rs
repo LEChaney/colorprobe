@@ -51,7 +51,7 @@ fn print_insights(insights: &[Insight]) {
     }
 }
 
-pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: bool) -> Result<()> {
+pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: bool, test_profile: Option<&str>) -> Result<()> {
     let mut session = Session::connect(UnlockPolicy::UserKeysOnly)?;
     if let Some(path) = ccss {
         session.use_ccss(path).with_context(|| format!("loading {}", path.display()))?;
@@ -122,13 +122,33 @@ pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: 
     if let (Some(device), Some(check)) = (&device, &check) {
         let sources = DisplaySources::read(device);
         let actual = color_source::measured(check);
+        if let Some(test_name) = test_profile {
+            if srgb_result.is_none() {
+                srgb_result = Some(measure_space(&mut runner, TestSpace::Srgb8, tri.as_ref())?);
+            }
+            println!("Defaults before (per user, system): {:?}", platform::defaults_by_scope(device));
+            let previous = platform::set_test_profile(device, test_name).map_err(anyhow::Error::msg)?;
+            std::thread::sleep(Duration::from_secs(3));
+            println!("Defaults during (per user, system): {:?}", platform::defaults_by_scope(device));
+            let with_test = measure_space(&mut runner, TestSpace::Srgb8, tri.as_ref());
+            let undone = platform::undo_test_profile(device, test_name, previous.as_deref());
+            println!("Defaults after  (per user, system): {:?}", platform::defaults_by_scope(device));
+            undone.map_err(anyhow::Error::msg)?;
+            let with_test = with_test?;
+            println!("== Test profile: {test_name} ==");
+            print_profile_comparison(srgb_result.as_ref().expect("measured above"), &with_test);
+            print_insights(&[color_source::profile_effect(srgb_result.as_ref().expect("measured"), &with_test)]);
+            println!();
+        }
         if profile_ab {
+            println!("Defaults before (per user, system): {:?}", platform::defaults_by_scope(device));
             if srgb_result.is_none() {
                 srgb_result = Some(measure_space(&mut runner, TestSpace::Srgb8, tri.as_ref())?);
             }
             eprintln!("Removing the display's profile associations for the comparison...");
             let saved = platform::remove_profiles(device).map_err(anyhow::Error::msg)?;
             std::thread::sleep(Duration::from_secs(3));
+            println!("Defaults during (per user, system): {:?}", platform::defaults_by_scope(device));
             let without = measure_space(&mut runner, TestSpace::Srgb8, tri.as_ref());
             let restored = platform::restore_profiles(device, &saved);
             println!("Profiles removed and restored: {:?} (default {:?})", saved.profiles, saved.default_profile);

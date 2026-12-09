@@ -380,3 +380,39 @@ pub fn keep_display_awake() {
         SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
     }
 }
+
+/// The default profile in the per-user and the system-wide scope.
+pub fn defaults_by_scope(device_name: &str) -> (Option<String>, Option<String>) {
+    use windows::Win32::UI::ColorSystem::WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE;
+    let Some(path) = path_named(device_name) else { return (None, None) };
+    let get = |scope| {
+        // SAFETY: out-pointer handled by take_pwstr.
+        unsafe {
+            ColorProfileGetDisplayDefault(scope, path.targetInfo.adapterId, path.sourceInfo.id, CPT_ICC, CPST_STANDARD_DISPLAY_COLOR_MODE)
+        }
+        .ok()
+        .and_then(take_pwstr)
+        .filter(|s| !s.is_empty())
+    };
+    (get(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER), get(WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE))
+}
+
+/// Associate an installed profile with the display and make it the default.
+pub fn add_default_profile(device_name: &str, name: &str) -> Result<(), String> {
+    let path = path_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?;
+    // SAFETY: plain call with valid arguments.
+    unsafe {
+        ColorProfileAddDisplayAssociation(scope_of(&path), &HSTRING::from(name), path.targetInfo.adapterId, path.sourceInfo.id, true, false)
+    }
+    .map_err(|e| format!("could not add {name}: {e}"))
+}
+
+/// Remove one association.
+pub fn remove_profile(device_name: &str, name: &str) -> Result<(), String> {
+    let path = path_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?;
+    // SAFETY: plain call with valid arguments.
+    unsafe {
+        ColorProfileRemoveDisplayAssociation(scope_of(&path), &HSTRING::from(name), path.targetInfo.adapterId, path.sourceInfo.id, false)
+    }
+    .map_err(|e| format!("could not remove {name}: {e}"))
+}

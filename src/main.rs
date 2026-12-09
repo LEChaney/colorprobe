@@ -62,6 +62,10 @@ enum Command {
         /// (restored afterwards), to compare "no profile" with "current profile".
         #[arg(long)]
         profile_ab: bool,
+        /// Also measure sRGB with this installed profile temporarily set as
+        /// the display's default (e.g. a deliberately wrong one), then undo.
+        #[arg(long)]
+        test_profile: Option<String>,
     },
     /// Internal: the patch window process the GUI starts.
     #[command(hide = true)]
@@ -97,7 +101,8 @@ fn main() -> Result<()> {
             no_native,
             spaces,
             profile_ab,
-        } => display_test::run(ccss.as_deref(), !no_native, &spaces, profile_ab),
+            test_profile,
+        } => display_test::run(ccss.as_deref(), !no_native, &spaces, profile_ab, test_profile.as_deref()),
     }
 }
 

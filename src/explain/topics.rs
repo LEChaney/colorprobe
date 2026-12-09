@@ -278,10 +278,9 @@ const TOPICS: &[Topic] = &[
                  space, black stays black, white lands exactly on D50, and a color halfway to \
                  white stays halfway. Thinking of it as \"take each color's offset from white and \
                  move it onto D50\" is close in spirit, but the offsets are scaled per cone rather \
-                 than added, and they are not straight lines on the xy diagram. Saturated colors \
-                 near the edge of the horseshoe move less than they would by simple translation, \
-                 and colors that load the short-wavelength (blue) cones most move the most when \
-                 the whites differ mostly in blueness, as D65 and D50 do.",
+                 than added, so each color moves by a different amount and direction on the xy \
+                 diagram depending on its cone mix. On the Artist Pro 24, adapting from its D65 \
+                 white to D50 moved green and blue about four times as far as red.",
             ),
             (
                 "Getting the real colors back",

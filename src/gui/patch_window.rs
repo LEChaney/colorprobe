@@ -97,17 +97,27 @@ impl PatchApp {
     }
 }
 
+/// Environment variable naming the display to open the patch window on.
+pub const DISPLAY_ENV: &str = "COLORPROBE_PATCH_DISPLAY";
+
 impl ApplicationHandler<Command> for PatchApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
+        let mut attrs = Window::default_attributes()
             .with_title("colorprobe patch")
             .with_inner_size(LogicalSize::new(420.0, 420.0))
             // Stay above every other window, so a click elsewhere during a
             // run can't hide the patch from the instrument.
             .with_window_level(WindowLevel::AlwaysOnTop);
+        // The command line can ask for a display (GDI name, e.g. \\.\DISPLAY1).
+        if let Ok(wanted) = std::env::var(DISPLAY_ENV)
+            && let Some(m) = event_loop.available_monitors().find(|m| m.name().is_some_and(|n| n.eq_ignore_ascii_case(&wanted)))
+        {
+            let p = m.position();
+            attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(p.x + 40, p.y + 40));
+        }
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {

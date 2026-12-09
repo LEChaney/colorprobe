@@ -13,9 +13,21 @@ use colorprobe::gui::patch_protocol::Command;
 
 use crate::display_test::Runner;
 
-pub fn run(ccss: Option<&Path>, targets: Targets, skip_baseline: bool) -> Result<()> {
+pub fn run(ccss: Option<&Path>, targets: Targets, skip_baseline: bool, only: Option<&str>) -> Result<()> {
+    let wanted = only.map(|d| if d.starts_with(r"\\") { d.to_owned() } else { format!(r"\\.\{d}") });
+    if let Some(w) = &wanted {
+        // SAFETY: set before any other thread of ours reads the environment;
+        // the patch window process inherits it.
+        unsafe { std::env::set_var(colorprobe::gui::patch_window::DISPLAY_ENV, w) };
+    }
     let mut runner = Runner::open(ccss)?;
     let display = runner.display.clone().context("could not tell which display the patch window is on")?;
+    if let Some(w) = &wanted
+        && !display.device_name.eq_ignore_ascii_case(w)
+    {
+        runner.window.send(&Command::Quit);
+        anyhow::bail!("the patch window opened on {} instead of {w}; nothing was changed", display.short_name());
+    }
     let (mut flow, mut batch) = Flow::start(&display, targets, skip_baseline).map_err(anyhow::Error::msg)?;
     let result = loop {
         eprintln!("\n{} ({} patches)", batch.title, batch.patches.len());

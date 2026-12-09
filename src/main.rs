@@ -132,6 +132,10 @@ enum Command {
         /// Skip the "before" accuracy check.
         #[arg(long)]
         skip_baseline: bool,
+        /// Only calibrate this display (e.g. DISPLAY1, as `displays` lists
+        /// it); the patch window opens there.
+        #[arg(long)]
+        display: Option<String>,
     },
     /// Show what a display profile (.icc/.icm) contains: primaries, vcgt, MHC2.
     Profile {
@@ -177,7 +181,7 @@ fn main() -> Result<()> {
                 .map_err(|_| anyhow::anyhow!("--area takes numbers like 0.1,1"))?;
             web_test::run(ccss.as_deref(), &bind, port, &suites, &areas, settle_ms)
         }
-        Command::Calibrate { ccss, white, tone, skip_baseline } => {
+        Command::Calibrate { ccss, white, tone, skip_baseline, display } => {
             let white = match white.to_ascii_lowercase().as_str() {
                 "d65" => WhiteTarget::D65,
                 "native" => WhiteTarget::Native,
@@ -187,7 +191,7 @@ fn main() -> Result<()> {
                 "srgb" => TransferFunction::Srgb,
                 g => TransferFunction::Gamma(g.trim_start_matches("gamma").trim().parse().map_err(|_| anyhow::anyhow!("unknown tone '{g}': use srgb or a gamma like 2.2"))?),
             };
-            calibrate::run(ccss.as_deref(), Targets { white, tone }, skip_baseline)
+            calibrate::run(ccss.as_deref(), Targets { white, tone }, skip_baseline, display.as_deref())
         }
         Command::Ramp { ccss, from, to, steps } => display_test::ramp(ccss.as_deref(), from, to, steps),
         Command::Patches { ccss, colors } => {

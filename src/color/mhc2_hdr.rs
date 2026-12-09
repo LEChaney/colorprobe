@@ -88,6 +88,14 @@ fn sub(a: Xyz, b: Xyz) -> [f64; 3] {
     [a.x - b.x, a.y - b.y, a.z - b.z]
 }
 
+/// A black reading that isn't light. Near black the instrument returns a
+/// fixed noise value (about 0.074 cd/m² with impossible X and Z) instead of
+/// a measurement; subtracting it would tint every dark gray. An OLED's black
+/// is effectively zero, so use that.
+pub fn physical_black(b: Xyz) -> Xyz {
+    if b.y < 0.2 && (b.x.min(b.z) < 0.0 || b.x > 2.0 * b.y) { Xyz::new(0.0, 0.0, 0.0) } else { b }
+}
+
 /// What was measured through the pass-through profile.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HdrMeasurements {
@@ -129,6 +137,7 @@ impl HdrModel {
         if m.grays.len() < 4 {
             return Err("too few gray levels measured".into());
         }
+        let m = &HdrMeasurements { black: physical_black(m.black), ..m.clone() };
         // How wire values become light: measured = R · wire.
         let measured = Mat3::from_columns(sub(m.srgb[0], m.black), sub(m.srgb[1], m.black), sub(m.srgb[2], m.black));
         let inputs = srgb_inputs().map(wire_of_709);
@@ -284,6 +293,13 @@ mod tests {
             srgb: srgb_inputs().map(|c| render(wire_of_709(c))),
             wide: wide_inputs().map(|c| render(wire_of_709(c))),
         }
+    }
+
+    #[test]
+    fn noise_black_counts_as_zero() {
+        assert_eq!(physical_black(Xyz::new(0.196, 0.0744, -0.0003)), Xyz::new(0.0, 0.0, 0.0));
+        let lcd = Xyz::new(0.145, 0.153, 0.17);
+        assert_eq!(physical_black(lcd), lcd);
     }
 
     #[test]

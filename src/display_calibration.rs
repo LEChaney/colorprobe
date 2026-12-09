@@ -97,6 +97,8 @@ pub struct Flow {
     /// SDR white in HDR mode (cd/m²): the patch window's scRGB 1.0.
     sdr_white: f64,
     hdr_model: Option<HdrModel>,
+    /// The sRGB reference colors as measured through the pass-through.
+    hdr_bare: Option<[Xyz; 3]>,
     /// What Windows reported before the run (HDR pass-through metadata).
     dxgi: Option<platform::DxgiColorimetry>,
 }
@@ -145,6 +147,7 @@ impl Flow {
             hdr,
             sdr_white,
             hdr_model: None,
+            hdr_bare: None,
             dxgi: platform::dxgi_colorimetry(&display.device_name),
         };
         if hdr {
@@ -412,6 +415,7 @@ impl Flow {
                 let grays = hdr::LADDER.iter().copied().zip(readings[1..=n_ladder].iter().copied()).collect();
                 let rest = &readings[1 + n_ladder..];
                 let m = HdrMeasurements { black, grays, srgb: [rest[0], rest[1], rest[2]], wide: [rest[3], rest[4], rest[5]] };
+                self.hdr_bare = Some(m.srgb);
                 let model = HdrModel::from_measurements(&m)?;
                 self.report.push_str(&hdr_model_report(&model));
                 let first = model.initial_matrix().ok_or("the measured colors are not independent")?;
@@ -432,6 +436,9 @@ impl Flow {
                 let (Some(model), Some(first)) = (&self.hdr_model, &self.first) else {
                     return Err("calibration state lost".into());
                 };
+                if let Some(bare) = &self.hdr_bare {
+                    check_hdr_profile_applied(first, bare, &[*r, *g, *b])?;
+                }
                 let refined = hdr::refine_matrix(first, &measured, model.scale).ok_or("measured colors are not independent")?;
                 let _ = writeln!(self.report, "Matrix after pass 1:\n{}\nRefined:\n{}", fmt_mat(first), fmt_mat(&refined));
                 check_refinement(first, &refined)?;
@@ -536,6 +543,37 @@ impl Flow {
         );
         self.phase = Phase::Done;
     }
+}
+
+/// Windows may accept an HDR profile as the default yet not apply it (seen
+/// on a laptop panel, where even Windows' own HDR Calibration profile had no
+/// effect). If the pass 1 matrix should visibly change the colors and the
+/// readings didn't move, stop instead of building on nothing.
+fn check_hdr_profile_applied(first: &Mat3, bare: &[Xyz; 3], now: &[Xyz; 3]) -> Result<(), String> {
+    let expected = (0..3)
+        .flat_map(|i| (0..3).map(move |j| (i, j)))
+        .map(|(i, j)| (first.0[i][j] - if i == j { 1.0 } else { 0.0 }).abs())
+        .fold(0.0, f64::max);
+    let moved = bare
+        .iter()
+        .zip(now)
+        .map(|(a, b)| {
+            let dy = ((b.y - a.y) / a.y.max(1e-6)).abs();
+            let dxy = match (a.xy(), b.xy()) {
+                (Some(p), Some(q)) => ((p.x - q.x).powi(2) + (p.y - q.y).powi(2)).sqrt() * 10.0,
+                _ => 0.0,
+            };
+            dy.max(dxy)
+        })
+        .fold(0.0, f64::max);
+    if expected > 0.02 && moved < expected / 5.0 {
+        return Err(format!(
+            "Windows made the profile the HDR default but isn't applying it: the colors moved {:.1}% where the              pass 1 profile should have moved them about {:.0}%. Some displays and drivers ignore MHC2 profiles              in HDR",
+            moved * 100.0,
+            expected * 100.0
+        ));
+    }
+    Ok(())
 }
 
 fn hdr_model_report(model: &HdrModel) -> String {

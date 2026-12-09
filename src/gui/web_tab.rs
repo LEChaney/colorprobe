@@ -228,7 +228,7 @@ fn controls(app: &mut App, ui: &mut Ui) {
                 && app.web.selected.iter().any(|b| *b)
                 && (app.web.small_pass || app.web.full_pass);
             if ui.add_enabled(can, egui::Button::new("Run tests")).clicked() {
-                app.start_web_run();
+                app.request_run(super::app::PendingRun::WebRun);
             }
         }
         if !app.web.reports.is_empty() && !running && ui.button("Clear results").clicked() {

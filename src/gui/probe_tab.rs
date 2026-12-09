@@ -307,7 +307,7 @@ fn locked_help(app: &mut App, ui: &mut Ui) {
     ui.small("Alternatively put your own key in the key file; see README.");
 }
 
-fn calibration_picker(app: &mut App, ui: &mut Ui) {
+pub(crate) fn calibration_picker(app: &mut App, ui: &mut Ui) {
     ui.label(format!("In use: {}", app.calibration_label()));
     ui.small(
         "The sensor-to-XYZ matrix depends on the display's spectrum. Pick a file matching your \

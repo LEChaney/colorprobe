@@ -26,6 +26,15 @@ pub fn run(ccss: Option<&Path>, bind: &str, port: u16, suites: &[Suite], areas: 
         bail!("no browser connected within 10 minutes");
     };
     println!("\n{}", suite::client_report(&client));
+    match &session.calibration().source {
+        colorprobe::color::calibration::CalibrationSource::Generic => eprintln!(
+            "\nWARNING: no spectral correction (--ccss). Readings use the sensor's generic calibration, \
+             which can be off by 0.01 or more in xy on wide-gamut and OLED screens."
+        ),
+        colorprobe::color::calibration::CalibrationSource::Ccss { display, technology } => {
+            println!("Spectral correction: {technology} — {display}")
+        }
+    }
     let smallest = areas.iter().copied().fold(1.0, f64::min);
     server.set(&WebPatch::Target, smallest);
     eprintln!("Center the colorimeter on the crosshair shown on the device, then press Enter.");

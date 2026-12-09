@@ -94,7 +94,18 @@ pub struct CheckRun {
     pub mode: Option<ColorMode>,
 }
 
+/// A measurement run waiting for the user to confirm the spectral correction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingRun {
+    DisplayCheck,
+    AccuracyTest,
+    ProfileComparison,
+    WebRun,
+}
+
 pub struct App {
+    /// Shown as a dialog: confirm the spectral correction, then start.
+    pub pending_run: Option<PendingRun>,
     worker: Worker,
     pub explain: reading::Context,
     pub reference_spaces: Vec<(RgbSpace, Color32)>,
@@ -218,6 +229,7 @@ impl App {
             spaces: Default::default(),
             web,
             tour,
+            pending_run: None,
             screenshot_status: Default::default(),
             info: None,
         }
@@ -437,6 +449,71 @@ impl App {
         }
     }
 
+    /// Ask to start a run: first the user confirms the spectral correction,
+    /// since the right one depends on which screen the sensor is on.
+    pub fn request_run(&mut self, run: PendingRun) {
+        if self.tour.is_some() {
+            self.start_pending(run);
+        } else {
+            self.pending_run = Some(run);
+        }
+    }
+
+    fn start_pending(&mut self, run: PendingRun) {
+        match run {
+            PendingRun::DisplayCheck => self.start_display_check(),
+            PendingRun::AccuracyTest => self.start_accuracy_test(),
+            PendingRun::ProfileComparison => self.start_profile_comparison(),
+            PendingRun::WebRun => self.start_web_run(),
+        }
+    }
+
+    /// Is a display-specific correction (not the generic one) in use?
+    pub fn has_spectral_correction(&self) -> bool {
+        matches!(self.calibration.as_ref().map(|c| &c.source), Some(CalibrationSource::Ccss { .. }))
+    }
+
+    fn confirm_correction_dialog(&mut self, ctx: &egui::Context) {
+        let Some(run) = self.pending_run else { return };
+        let mut start = false;
+        let mut cancel = false;
+        egui::Modal::new(egui::Id::unique("confirm_correction")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.heading("Spectral correction for this run");
+            ui.label(
+                "The right correction depends on the screen the sensor is on. Check it matches \
+                 this screen before measuring.",
+            );
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(format!("In use: {}", self.calibration_label())).strong());
+            if !self.has_spectral_correction() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(230, 160, 40),
+                    "No spectral correction is selected. Readings will use the sensor's generic \
+                     calibration, which can be off by 0.01 or more in xy on wide-gamut and OLED screens.",
+                );
+            }
+            ui.add_space(6.0);
+            super::probe_tab::calibration_picker(self, ui);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let label = if self.has_spectral_correction() { "Run" } else { "Run without a correction" };
+                if ui.add_enabled(self.is_ready(), egui::Button::new(egui::RichText::new(label).strong())).clicked() {
+                    start = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if start {
+            self.pending_run = None;
+            self.start_pending(run);
+        } else if cancel {
+            self.pending_run = None;
+        }
+    }
+
     pub fn calibration_label(&self) -> String {
         match self.calibration.as_ref().map(|c| &c.source) {
             None => "none".into(),
@@ -584,7 +661,7 @@ impl App {
             .zip(&run.results)
             .map(|((i, area, p), xyz)| (run.suites[*i], *area, p.label(), *xyz))
             .collect();
-        let mut text = String::new();
+        let mut text = format!("Spectral correction: {}\n", self.calibration_label());
         if let Some(c) = &client {
             text.push_str(&crate::web_probe::suite::client_report(c));
             text.push('\n');
@@ -748,6 +825,7 @@ impl eframe::App for App {
         }
         self.run_tour(&ctx);
 
+        self.confirm_correction_dialog(&ctx);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         match self.tab {
             Tab::Probe => super::probe_tab::show(self, ui),

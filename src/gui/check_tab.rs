@@ -102,7 +102,7 @@ fn sources_section(app: &mut App, ui: &mut Ui) {
         })
         .clicked()
     {
-        app.start_profile_comparison();
+        app.request_run(super::app::PendingRun::ProfileComparison);
     }
     if let Some((with, without)) = &app.profile_comparison {
         profile_comparison(with, without, ui);
@@ -234,7 +234,7 @@ fn native_section(app: &mut App, ui: &mut Ui) {
             .add_enabled(can_start(app), egui::Button::new(RichText::new("Run native gamut check").strong()))
             .clicked()
         {
-            app.start_display_check();
+            app.request_run(super::app::PendingRun::DisplayCheck);
         }
         ui.add_enabled(
             app.can_switch_acm_off() && app.check.is_none(),
@@ -353,7 +353,7 @@ fn accuracy_section(app: &mut App, ui: &mut Ui) {
             .add_enabled(can_start(app) && n > 0, egui::Button::new(RichText::new("Run accuracy test").strong()))
             .clicked()
         {
-            app.start_accuracy_test();
+            app.request_run(super::app::PendingRun::AccuracyTest);
         }
         // About 1.3 s per patch (settle + 200 ms integration + dark re-measure).
         ui.small(format!("{} patches, about {} s", n * 15, n * 15 * 13 / 10));

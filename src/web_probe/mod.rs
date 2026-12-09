@@ -14,6 +14,7 @@
 
 pub mod analysis;
 pub mod png;
+pub mod suite;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -119,6 +120,8 @@ struct Shared {
 pub struct WebProbe {
     shared: Arc<Shared>,
     port: u16,
+    /// Listening only on this PC (loopback)?
+    local_only: bool,
 }
 
 const PAGE: &str = include_str!("page.html");
@@ -142,7 +145,8 @@ impl WebProbe {
                 });
             }
         });
-        Ok(WebProbe { shared, port })
+        let local_only = listener.local_addr()?.ip().is_loopback();
+        Ok(WebProbe { shared, port, local_only })
     }
 
     pub fn port(&self) -> u16 {
@@ -153,7 +157,8 @@ impl WebProbe {
     pub fn urls(&self) -> Vec<String> {
         let mut urls = Vec::new();
         // Connecting a UDP socket sends nothing; it just picks the outgoing interface.
-        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0")
+        if !self.local_only
+            && let Ok(sock) = UdpSocket::bind("0.0.0.0:0")
             && sock.connect("192.0.2.1:9").is_ok()
             && let Ok(addr) = sock.local_addr()
         {
@@ -163,11 +168,11 @@ impl WebProbe {
         urls
     }
 
-    /// Show a patch covering `area` (0..1) of the screen, centered on black,
-    /// and wait until the page says it is drawn.
-    pub fn show(&self, patch: &WebPatch, area: f64, timeout: Duration) -> Result<(), String> {
+    /// Ask the page to show a patch covering `area` (0..1) of the screen,
+    /// centered on black. Returns its sequence number for [`WebProbe::shown`].
+    pub fn set(&self, patch: &WebPatch, area: f64) -> u64 {
         let seq = {
-            let mut st = self.shared.state.lock().map_err(|_| "server state poisoned")?;
+            let Ok(mut st) = self.shared.state.lock() else { return 0 };
             st.seq += 1;
             st.png = patch.png();
             st.patch = Some(patch.clone());
@@ -175,6 +180,17 @@ impl WebProbe {
             st.seq
         };
         self.shared.changed.notify_all();
+        seq
+    }
+
+    /// Has the page drawn patch `seq` (or a later one)?
+    pub fn shown(&self, seq: u64) -> bool {
+        self.shared.state.lock().is_ok_and(|st| st.shown >= seq)
+    }
+
+    /// Show a patch (see [`WebProbe::set`]) and wait until the page says it is drawn.
+    pub fn show(&self, patch: &WebPatch, area: f64, timeout: Duration) -> Result<(), String> {
+        let seq = self.set(patch, area);
         let deadline = Instant::now() + timeout;
         let mut st = self.shared.state.lock().map_err(|_| "server state poisoned")?;
         while st.shown < seq {

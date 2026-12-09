@@ -43,11 +43,12 @@ pub struct Tour {
     status: Arc<Mutex<Option<String>>>,
 }
 
-const TOUR: [(Tab, &str); 5] = [
+const TOUR: [(Tab, &str); 6] = [
     (Tab::Probe, "probe.png"),
     (Tab::DisplayCheck, "display-check.png"),
     (Tab::Sensor, "sensor.png"),
     (Tab::Spaces, "spaces.png"),
+    (Tab::Web, "web-probe.png"),
     (Tab::Learn, "learn.png"),
 ];
 

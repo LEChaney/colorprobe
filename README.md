@@ -60,8 +60,14 @@ Display Pro HL on Windows 11.
   (the spectrum as rays from black), the sRGB, P3, Rec.2020 and your
   measured panel gamuts, and the D65 and D50 whites in XYZ, xyY, CIE 1931 RGB,
   cone (LMS) or Bradford coordinates. One slider morphs XYZ into the chosen
-  space; another applies a D65 to D50 chromatic adaptation (Bradford, von
-  Kries or plain XYZ scaling), as ICC profiles do.
+  space; another picks the white the viewer is adapted to (Bradford, von
+  Kries or plain XYZ scaling) and shows the eye's per-channel gains.
+* **Measure other devices through their browser.** The Web probe tab serves a
+  patch page on your network. Open it on a phone, tablet, handheld or laptop,
+  put the colorimeter on its screen, and measure how it decodes SDR (piecewise
+  sRGB vs gamma 2.2 / 2.4 / BT.1886), which CSS color spaces it reproduces,
+  and how closely it follows HDR's PQ curve (BT.2020 PQ PNGs from 1 to
+  10,000 cd/m²).
 * **Learn.** Short articles on why displays have different reds, what a white
   point is (D65 vs D50 vs "equal energy"), transfer functions, and CCSS / CCMX
   corrections.
@@ -109,6 +115,10 @@ colorprobe displays             each display's color mode, EDID, DXGI colorimetr
 colorprobe profile FILE         what a display profile contains (primaries, vcgt, MHC2 matrix and curves)
 colorprobe ramp [--from R,G,B] [--to R,G,B] [--steps N]
                                 step through 8-bit colors and flag codes whose color jumps
+colorprobe web-probe [--suites sdr,gamut,hdr,images] [--area 0.1] [--port 8723]
+                                serve the patch page and measure the device that opens it
+colorprobe calibrate [--white d65|native] [--tone srgb|2.2]
+                                measure the display and install an MHC2 calibration profile (experimental)
 colorprobe test-display [--ccss FILE] [--spaces srgb,p3,adobe,rec2020|all|none] [--no-native] [--profile-ab]
                                 native gamut + color space accuracy, patch window fullscreen
 ```

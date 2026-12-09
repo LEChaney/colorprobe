@@ -1,0 +1,271 @@
+//! The web probe's test suites: which patches each one shows, and the
+//! plain-text report it makes from the readings. Shared by the command line
+//! and the GUI.
+
+use std::fmt::Write as _;
+
+use super::analysis::{self, PqStep};
+use super::png::{Primaries, Transfer};
+use super::{ClientInfo, WebPatch};
+use crate::color::rgb_space::{RgbSpace, TransferFunction};
+use crate::color::temperature::D65;
+use crate::color::xyz::{Xy, Xyz};
+
+/// The tests a run can include.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suite {
+    /// Gray ramp of CSS colors: which tone curve the device uses for SDR.
+    Sdr,
+    /// CSS sRGB, Display P3 and Rec.2020 primaries.
+    Gamut,
+    /// PQ (HDR) luminance ladder, plus SDR white for reference.
+    Hdr,
+    /// Untagged and tagged 8-bit PNGs against the same CSS colors.
+    Images,
+}
+
+impl Suite {
+    pub const ALL: [Suite; 4] = [Suite::Sdr, Suite::Gamut, Suite::Hdr, Suite::Images];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Suite::Sdr => "SDR tone curve",
+            Suite::Gamut => "Gamut (CSS color spaces)",
+            Suite::Hdr => "HDR (PQ luminance)",
+            Suite::Images => "Images vs CSS",
+        }
+    }
+
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Suite::Sdr => {
+                "A ramp of gray CSS colors. Fits piecewise sRGB, gamma 2.2, gamma 2.4 and BT.1886 to show \
+                 how this device turns SDR values into light."
+            }
+            Suite::Gamut => {
+                "Full red, green and blue written as sRGB, Display P3 and Rec.2020 CSS colors. Shows which \
+                 the device reproduces and which it clips."
+            }
+            Suite::Hdr => {
+                "SDR white, then PNG images tagged BT.2020 + PQ that ask for 1 to 10,000 cd/m². Shows \
+                 whether the browser shows HDR at all, how closely it follows PQ, and the peak."
+            }
+            Suite::Images => {
+                "8-bit PNGs, untagged and tagged Display P3, against the same CSS colors. Untagged images \
+                 should look exactly like CSS (both are sRGB)."
+            }
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Vec<Suite>, String> {
+        s.split(',')
+            .map(|t| match t.trim().to_ascii_lowercase().as_str() {
+                "sdr" => Ok(Suite::Sdr),
+                "gamut" => Ok(Suite::Gamut),
+                "hdr" => Ok(Suite::Hdr),
+                "images" => Ok(Suite::Images),
+                other => Err(format!("unknown suite '{other}': use sdr, gamut, hdr, images")),
+            })
+            .collect()
+    }
+
+    /// The patches, in order.
+    pub fn patches(self) -> Vec<WebPatch> {
+        match self {
+            Suite::Sdr => SDR_LEVELS.iter().map(|&l| WebPatch::css_gray(l)).collect(),
+            Suite::Gamut => {
+                let mut v: Vec<WebPatch> = GAMUT_SPACES
+                    .iter()
+                    .flat_map(|(_, css)| {
+                        ["1 0 0", "0 1 0", "0 0 1"].map(|c| WebPatch::Css(format!("color({css} {c})")))
+                    })
+                    .collect();
+                v.push(WebPatch::Css("#fff".into()));
+                v
+            }
+            Suite::Hdr => {
+                let mut v = vec![WebPatch::Css("#fff".into()), WebPatch::Png8 { rgb: [255; 3], tag: None }];
+                v.extend(PQ_LADDER.iter().map(|&n| WebPatch::pq_gray(n)));
+                v
+            }
+            Suite::Images => IMAGE_COLORS
+                .iter()
+                .flat_map(|&rgb| {
+                    [
+                        WebPatch::Css(format!("rgb({} {} {})", rgb[0], rgb[1], rgb[2])),
+                        WebPatch::Png8 { rgb, tag: None },
+                        WebPatch::Png8 { rgb, tag: Some((Primaries::DisplayP3, Transfer::Srgb)) },
+                    ]
+                })
+                .collect(),
+        }
+    }
+
+    /// The report, from one reading per patch (in [`Suite::patches`] order).
+    pub fn report(self, readings: &[Xyz]) -> String {
+        if readings.len() != self.patches().len() {
+            return format!("{}: expected {} readings, got {}\n", self.name(), self.patches().len(), readings.len());
+        }
+        match self {
+            Suite::Sdr => sdr_report(readings),
+            Suite::Gamut => gamut_report(readings),
+            Suite::Hdr => hdr_report(readings),
+            Suite::Images => images_report(readings),
+        }
+    }
+}
+
+const SDR_LEVELS: [u8; 16] = [0, 5, 10, 16, 24, 32, 48, 64, 80, 96, 128, 160, 192, 224, 240, 255];
+const PQ_LADDER: [f64; 18] =
+    [1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 150.0, 203.0, 300.0, 400.0, 500.0, 600.0, 800.0, 1000.0, 1500.0, 2000.0, 4000.0, 10000.0];
+const GAMUT_SPACES: [(&str, &str); 3] = [("sRGB", "srgb"), ("Display P3", "display-p3"), ("Rec.2020", "rec2020")];
+const IMAGE_COLORS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [128, 128, 128]];
+
+pub fn fmt_xy(xy: Option<Xy>) -> String {
+    xy.map_or("—".into(), |xy| format!("{:.4},{:.4}", xy.x, xy.y))
+}
+
+/// What the browser said about itself.
+pub fn client_report(c: &ClientInfo) -> String {
+    let mut s = format!("Browser at {}\n", c.address);
+    for (key, label) in [
+        ("userAgent", "user agent"),
+        ("screen", "screen (CSS px)"),
+        ("devicePixelRatio", "pixel ratio"),
+        ("colorDepth", "color depth"),
+        ("gamutP3", "reports P3 gamut"),
+        ("gamutRec2020", "reports Rec.2020 gamut"),
+        ("dynamicRangeHigh", "reports HDR"),
+        ("cssDisplayP3", "CSS display-p3 colors"),
+        ("cssRec2020", "CSS rec2020 colors"),
+    ] {
+        let _ = writeln!(s, "  {label:<24} {}", c.field(key).unwrap_or_else(|| "?".into()));
+    }
+    s
+}
+
+fn sdr_report(readings: &[Xyz]) -> String {
+    let mut s = String::from("== SDR tone curve ==\n");
+    let (black, white) = (readings[0], readings[readings.len() - 1]);
+    if white.y < black.y * 1.5 + 0.05 {
+        s.push_str("  White measured no brighter than black: the colorimeter is not seeing this device's patches.\n");
+        return s;
+    }
+    let _ = writeln!(
+        s,
+        "  white {:.2} cd/m² at xy {}, black {:.4} cd/m² (contrast {:.0}:1)",
+        white.y,
+        fmt_xy(white.xy()),
+        black.y,
+        white.y / black.y.max(1e-6)
+    );
+    let _ = writeln!(s, "  {:>5} {:>10} {:>9} {:>9} {:>9} {:>9} {:>8}", "level", "cd/m²", "% white", "sRGB pw", "2.2", "2.4", "Δu′v′");
+    let span = white.y - black.y;
+    let pct = |f: f64| (black.y + span * f) / white.y * 100.0;
+    let mut points = Vec::new();
+    for (level, xyz) in SDR_LEVELS.iter().zip(readings) {
+        let v = f64::from(*level) / 255.0;
+        points.push((v, xyz.y));
+        let duv = match (xyz.uv(), white.uv()) {
+            (Some(a), Some(b)) if v > 0.05 => format!("{:.4}", a.distance(b)),
+            _ => String::new(),
+        };
+        let _ = writeln!(
+            s,
+            "  {level:>5} {:>10.4} {:>9.3} {:>9.3} {:>9.3} {:>9.3} {duv:>8}",
+            xyz.y,
+            xyz.y / white.y * 100.0,
+            pct(TransferFunction::Srgb.decode(v)),
+            pct(v.powf(2.2)),
+            pct(v.powf(2.4)),
+        );
+    }
+    s.push_str("  Fits (RMS error in stops, smaller is better):\n");
+    for f in analysis::tone_fits(&points, black.y, white.y) {
+        let _ = writeln!(s, "    {:<16} {:.3}", f.name, f.error_stops);
+    }
+    let _ = writeln!(s, "  Best pure gamma: {:.2}", analysis::best_gamma(&points, black.y, white.y));
+    s.push_str("  Δu′v′ is each gray's color difference from white: above ~0.004 the gray looks tinted.\n");
+    s
+}
+
+fn gamut_report(readings: &[Xyz]) -> String {
+    let mut s = String::from("== Primaries (CSS colors) ==\n");
+    let _ = writeln!(s, "  {:<18} {:>15} {:>15} {:>8} {:>9}", "requested", "target xy", "measured xy", "Δu′v′", "cd/m²");
+    let spaces = [RgbSpace::srgb(), RgbSpace::display_p3(), RgbSpace::rec2020()];
+    for (i, xyz) in readings.iter().take(9).enumerate() {
+        let (space, (name, _)) = (&spaces[i / 3], GAMUT_SPACES[i / 3]);
+        let (cname, target) = [("red", space.red), ("green", space.green), ("blue", space.blue)][i % 3];
+        let d = xyz.uv().map_or(f64::NAN, |uv| uv.distance(target.to_uv()));
+        let _ = writeln!(s, "  {:<18} {:>15} {:>15} {d:>8.4} {:>9.2}", format!("{name} {cname}"), fmt_xy(Some(target)), fmt_xy(xyz.xy()), xyz.y);
+    }
+    let white = readings[9];
+    let _ = writeln!(s, "  {:<18} {:>15} {:>15} {:>8} {:>9.2}", "white", fmt_xy(Some(D65)), fmt_xy(white.xy()), "", white.y);
+    s.push_str(
+        "  Δu′v′ under ~0.005: reproduced. Larger: the device clipped it to what its panel can show, or ignored the color space.\n",
+    );
+    s
+}
+
+fn hdr_report(readings: &[Xyz]) -> String {
+    let mut s = String::from("== HDR (PQ) ==\n");
+    let (sdr_white, png_white) = (readings[0], readings[1]);
+    let steps: Vec<PqStep> =
+        PQ_LADDER.iter().zip(&readings[2..]).map(|(&r, xyz)| PqStep { requested: r, measured: xyz.y }).collect();
+    let sum = analysis::summarize_pq(&steps, sdr_white.y);
+    let _ = writeln!(
+        s,
+        "  SDR white (CSS #fff): {:.1} cd/m² at xy {}; untagged white PNG: {:.1} cd/m²",
+        sdr_white.y,
+        fmt_xy(sdr_white.xy()),
+        png_white.y
+    );
+    let _ = writeln!(s, "  {:>9} {:>10} {:>8} {:>15}", "requested", "measured", "ratio", "xy");
+    for (st, xyz) in steps.iter().zip(&readings[2..]) {
+        let _ = writeln!(s, "  {:>9.0} {:>10.2} {:>8.3} {:>15}", st.requested, st.measured, st.measured / st.requested, fmt_xy(xyz.xy()));
+    }
+    let _ = writeln!(
+        s,
+        "  Peak: {:.0} cd/m². Follows PQ (±10%) up to: {}.",
+        sum.peak,
+        sum.tracks_to.map_or("not even 1 cd/m²".into(), |v| format!("{v:.0} cd/m²"))
+    );
+    if !sum.hdr_active {
+        s.push_str("  Nothing got brighter than SDR white: this browser or display showed the HDR images as SDR.\n");
+    }
+    s
+}
+
+fn images_report(readings: &[Xyz]) -> String {
+    let mut s = String::from("== Images vs CSS (same values) ==\n");
+    for (rgb, r) in IMAGE_COLORS.iter().zip(readings.chunks(3)) {
+        let _ = writeln!(
+            s,
+            "  {:?}: CSS {} {:.1} · untagged PNG {} {:.1} · P3-tagged PNG {} {:.1}",
+            rgb,
+            fmt_xy(r[0].xy()),
+            r[0].y,
+            fmt_xy(r[1].xy()),
+            r[1].y,
+            fmt_xy(r[2].xy()),
+            r[2].y
+        );
+    }
+    s.push_str("  Untagged should match CSS (both sRGB). A P3-tagged primary should be more saturated on a wide-gamut device.\n");
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_suite_reports_on_its_own_patches() {
+        for suite in Suite::ALL {
+            let n = suite.patches().len();
+            let readings: Vec<Xyz> = (0..n).map(|i| D65.to_xyz(1.0 + i as f64)).collect();
+            let r = suite.report(&readings);
+            assert!(r.starts_with("=="), "{suite:?}: {r}");
+        }
+    }
+}

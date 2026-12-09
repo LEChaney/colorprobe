@@ -167,7 +167,7 @@ fn main() -> Result<()> {
         Command::PatchWindow => colorprobe::gui::patch_window::run(),
         Command::Profile { file } => show_profile(&file),
         Command::WebProbe { ccss, port, bind, suites, area, settle_ms } => {
-            let suites = web_test::parse_suites(&suites).map_err(anyhow::Error::msg)?;
+            let suites = colorprobe::web_probe::suite::Suite::parse(&suites).map_err(anyhow::Error::msg)?;
             web_test::run(ccss.as_deref(), &bind, port, &suites, area, settle_ms)
         }
         Command::Calibrate { ccss, white, tone, skip_baseline } => {

@@ -25,7 +25,10 @@ use crate::session::{Measurement, UnlockPolicy};
 
 use super::patch::Patch;
 use super::screenshot::{self, Tour, TourAction};
+use super::web_tab::WebRun;
 use super::worker::{Event, Request, Worker};
+use crate::web_probe::WebPatch;
+use crate::web_probe::suite::Suite;
 
 /// Connection state of the instrument.
 pub enum DeviceState {
@@ -41,6 +44,7 @@ pub enum Tab {
     DisplayCheck,
     Sensor,
     Spaces,
+    Web,
     Learn,
 }
 
@@ -59,6 +63,7 @@ pub struct Probe {
 pub enum Purpose {
     Probe { requested: Option<PatchColor> },
     CheckStep,
+    WebStep,
 }
 
 /// The patches of the native gamut check (see [`crate::explain::display_check::NATIVE_STEPS`]).
@@ -143,6 +148,7 @@ pub struct App {
 
     pub learn_topic: usize,
     pub spaces: super::spaces_tab::SpacesState,
+    pub web: super::web_tab::WebState,
 
     tour: Option<Tour>,
     /// Result message of the last "Save screenshot", set by egui's callback.
@@ -165,6 +171,11 @@ impl App {
                 space: StandardSpace::Rec2020,
                 rgb: [1.0, 0.0, 0.0],
             };
+        }
+        let mut web = super::web_tab::WebState::default();
+        if tour.is_some() {
+            // Show a running server in the tour's screenshot (this PC only).
+            web.server = crate::web_probe::WebProbe::start("127.0.0.1", 0).ok();
         }
         App {
             worker,
@@ -205,6 +216,7 @@ impl App {
             profile_comparison: None,
             learn_topic: 0,
             spaces: Default::default(),
+            web,
             tour,
             screenshot_status: Default::default(),
             info: None,
@@ -452,6 +464,7 @@ impl App {
                         if self.check.take().is_some() {
                             self.restore_acm();
                         }
+                        self.web.run = None;
                     }
                     if !self.is_ready() && tag.is_none() {
                         self.device = DeviceState::Disconnected;
@@ -489,6 +502,7 @@ impl App {
                 }
             }
             Purpose::CheckStep => self.on_check_step(measurement.xyz),
+            Purpose::WebStep => self.on_web_step(measurement.xyz),
         }
     }
 
@@ -533,9 +547,52 @@ impl App {
         self.patch.color = PatchColor::ScRgb([1.0, 1.0, 1.0]);
     }
 
+    /// Start the selected web probe tests on the connected browser.
+    pub fn start_web_run(&mut self) {
+        let suites: Vec<Suite> =
+            Suite::ALL.into_iter().zip(self.web.selected).filter_map(|(s, on)| on.then_some(s)).collect();
+        let Some(server) = &self.web.server else { return };
+        let mut run = WebRun::new(suites);
+        let Some((_, first)) = run.patches.first() else { return };
+        run.seq = server.set(first, self.web.area);
+        self.web.run = Some(run);
+    }
+
+    fn on_web_step(&mut self, xyz: Xyz) {
+        let (Some(run), Some(server)) = (self.web.run.as_mut(), &self.web.server) else { return };
+        run.results.push(xyz);
+        run.step += 1;
+        run.waiting = false;
+        run.shown_at = None;
+        if let Some((_, next)) = run.patches.get(run.step) {
+            run.seq = server.set(next, self.web.area);
+            return;
+        }
+        let reports = run.reports();
+        self.web.reports.extend(reports);
+        self.web.run = None;
+        server.set(&WebPatch::Css("#000".into()), 1.0);
+    }
+
     /// Drive the display check and continuous mode forward.
     fn tick(&mut self, ctx: &egui::Context) {
-        if let Some(run) = self.check.as_mut() {
+        if let (Some(run), Some(server)) = (self.web.run.as_mut(), &self.web.server) {
+            if !run.waiting && self.pending.is_none() {
+                let settle = Duration::from_millis(self.web.settle_ms);
+                match run.shown_at {
+                    None if server.shown(run.seq) => {
+                        run.shown_at = Some(Instant::now());
+                        ctx.request_repaint_after(settle);
+                    }
+                    None => ctx.request_repaint_after(Duration::from_millis(100)),
+                    Some(t) if t.elapsed() >= settle => {
+                        run.waiting = true;
+                        self.measure(Purpose::WebStep);
+                    }
+                    Some(t) => ctx.request_repaint_after(settle.saturating_sub(t.elapsed())),
+                }
+            }
+        } else if let Some(run) = self.check.as_mut() {
             if !run.waiting && self.pending.is_none() {
                 let now = Instant::now();
                 if now >= run.measure_after {
@@ -575,6 +632,7 @@ impl App {
                 (Tab::DisplayCheck, "Display check"),
                 (Tab::Sensor, "Sensor"),
                 (Tab::Spaces, "Color spaces"),
+                (Tab::Web, "Web probe"),
                 (Tab::Learn, "Learn"),
             ] {
                 ui.selectable_value(&mut self.tab, tab, label);
@@ -667,6 +725,7 @@ impl eframe::App for App {
             Tab::DisplayCheck => super::check_tab::show(self, ui),
             Tab::Sensor => super::sensor_tab::show(self, ui),
             Tab::Spaces => super::spaces_tab::show(self, ui),
+            Tab::Web => super::web_tab::show(self, ui),
             Tab::Learn => super::learn_tab::show(self, ui),
         }
     }

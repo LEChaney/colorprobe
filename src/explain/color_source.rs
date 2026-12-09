@@ -391,7 +391,7 @@ pub fn summarize(sources: &DisplaySources, actual: Option<&Description>, hypothe
                     " They match pure red, green and blue looked up in the main table of profile \
                      {}, but as stored, relative to D50, without undoing the adaptation. The \
                      profile's real primaries are the ones in the Profile row; Windows' green and \
-                     blue are off by the D50 shift. See the ACM topic, \"The D50 oddity\".",
+                     blue are off by the D50 shift. See the ACM topic, \"The D50 oddity\", and the \"Chromatic adaptation and D50\" topic.",
                     name(p)
                 ),
                 Tone::Warning,
@@ -503,7 +503,7 @@ fn d50_warning(sources: &DisplaySources, hypotheses: &[Hypothesis]) -> Option<In
              in blues and violets.{evidence}\n\nThis is Windows' mistake, not your \
              calibration's. Profiles Windows reads correctly: one with an MHC2 tag, or possibly \
              a matrix (curves + matrix) profile; this check shows which numbers Windows took. \
-             See the ACM topic, \"The D50 oddity\".",
+             See the ACM topic, \"The D50 oddity\", and the \"Chromatic adaptation and D50\" topic.",
             shifts.iter().map(|(n, s)| format!("{s:.4} for {n}")).collect::<Vec<_>>().join(", "),
             worst.1,
             worst.0,

@@ -237,6 +237,74 @@ const TOPICS: &[Topic] = &[
         ],
     },
     Topic {
+        id: "adaptation",
+        title: "Chromatic adaptation and D50 in ICC profiles",
+        summary: "Why every ICC profile restates its colors as if lit by D50, and how.",
+        sections: &[
+            (
+                "Your eye does it first",
+                "A sheet of paper looks white under warm indoor light and under bluish daylight, \
+                 although the light reaching your eye is very different. Your visual system \
+                 rescales its three kinds of cones (long, medium, short wavelength) until the \
+                 brightest neutral thing in view reads as white. Every other color is judged \
+                 relative to that white. This is chromatic adaptation: what matters for how a \
+                 color looks is where it sits relative to the white you are adapted to, not its \
+                 absolute XYZ.",
+            ),
+            (
+                "Why profiles need one shared white",
+                "An ICC profile translates between a device's numbers (RGB, CMYK) and a shared \
+                 color language, the Profile Connection Space (PCS). Color management chains two \
+                 profiles through it: camera to PCS to display, or display to PCS to printer. \
+                 For that to work, every profile has to speak about colors the same way. But a \
+                 D65 monitor's white and a paper's white under D50 lighting have different XYZ. \
+                 Chaining their absolute XYZ would make the monitor's white come out bluish on \
+                 paper, although both are \"white\" to someone looking at each. So the ICC \
+                 decided that the PCS describes colors as they would appear to an eye adapted to \
+                 one reference white, D50 (the graphic arts viewing standard). Every profile maker \
+                 restates its device's colors that way, and the device's own white becomes D50 \
+                 in the PCS. Then white maps to white across devices, and every other color keeps \
+                 its place relative to white. That is the \"relative colorimetric\" behavior \
+                 you get by default.",
+            ),
+            (
+                "How the shift is done",
+                "The adaptation is a scaling, not a sliding. A von Kries style transform (Bradford \
+                 is the one ICC profiles normally use): (1) convert XYZ to three cone-like \
+                 responses with a fixed 3×3 matrix; (2) multiply each response by the ratio \
+                 'reference white ÷ device white' for that cone; (3) convert back to XYZ. The \
+                 three steps multiply into a single 3×3 matrix, which the profile stores (the \
+                 `chad` tag; DisplayCAL writes it as `arts`). Because it is multiplicative in cone \
+                 space, black stays black, white lands exactly on D50, and a color halfway to \
+                 white stays halfway. Thinking of it as \"take each color's offset from white and \
+                 move it onto D50\" is close in spirit, but the offsets are scaled per cone rather \
+                 than added, and they are not straight lines on the xy diagram. Saturated colors \
+                 near the edge of the horseshoe move less than they would by simple translation, \
+                 and colors that load the short-wavelength (blue) cones most move the most when \
+                 the whites differ mostly in blueness, as D65 and D50 do.",
+            ),
+            (
+                "Getting the real colors back",
+                "Because the matrix is stored, it can be inverted. A program that wants the \
+                 display's actual primaries reads them from the profile (from the rXYZ, gXYZ, \
+                 bXYZ tags, or from the corners of the A2B0 table) and applies the inverse of \
+                 `chad`. The white point tag (`wtpt`) holds the display's real white for the same \
+                 purpose. colorprobe does this for the Profile row. Windows does not for LUT \
+                 profiles: it reports and uses the table corners still adapted to D50, alongside \
+                 the real white, which mixes two conventions. See the ACM topic, \"The D50 \
+                 oddity\".",
+            ),
+            (
+                "Why D50 and not D65?",
+                "History. ICC profiles came from print, where proofs are judged in viewing booths \
+                 lit to D50 (about 5000 K). D50 is only the reference the PCS is expressed in; it \
+                 does not mean your display should be D50 or that anything is shown at D50. A \
+                 D65 display's profile simply restates D65-relative colors in D50-relative terms, \
+                 and the inverse brings them back exactly.",
+            ),
+        ],
+    },
+    Topic {
         id: "acm",
         title: "How Windows Auto Color Management knows your display",
         summary: "ACM converts colors to the panel's primaries; it learns them from a profile or the EDID.",

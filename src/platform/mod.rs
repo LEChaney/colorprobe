@@ -254,6 +254,59 @@ pub fn undo_test_profile(device_name: &str, name: &str, previous: Option<&str>) 
     }
 }
 
+/// Associate an installed profile with a display and make it the default.
+pub fn add_default_profile(device_name: &str, name: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::add_default_profile(device_name, name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_name, name);
+        Err("only supported on Windows".into())
+    }
+}
+
+/// Remove one profile association from a display.
+pub fn remove_profile(device_name: &str, name: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::remove_profile(device_name, name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_name, name);
+        Err("only supported on Windows".into())
+    }
+}
+
+/// Install a profile file (copies it into [`color_directory`]). Installing
+/// alone changes nothing on screen; associating it with a display does.
+pub fn install_profile(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::install_profile(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("only supported on Windows".into())
+    }
+}
+
+/// Uninstall a profile by file name and delete the file.
+pub fn uninstall_profile(name: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::uninstall_profile(name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        Err("only supported on Windows".into())
+    }
+}
+
 /// The display colorimetry DXGI hands to apps (IDXGIOutput6::GetDesc1).
 ///
 /// This is the "physical color volume" Windows reports for the output: the

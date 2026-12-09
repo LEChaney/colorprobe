@@ -12,6 +12,8 @@
 //! * [`ccss`] — reading display spectral sample files.
 //! * [`ccss_match`] — which correction file's spectra behave like this display.
 //! * [`icc`] — the parts of an ICC display profile Windows uses (primaries, vcgt, MHC2).
+//! * [`icc_write`] — writing a display profile with a Windows MHC2 calibration tag.
+//! * [`mhc2_calibration`] — measurements of the bare panel → primaries, tone curves, MHC2 matrix.
 //! * [`calibration`] — the sensor-to-XYZ matrix and why it depends on the display.
 
 pub mod adaptation;
@@ -21,8 +23,10 @@ pub mod ccss_match;
 pub mod difference;
 pub mod gamut;
 pub mod icc;
+pub mod icc_write;
 pub mod locus;
 pub mod matrix;
+pub mod mhc2_calibration;
 pub mod observer;
 pub mod patch_color;
 pub mod rgb_space;

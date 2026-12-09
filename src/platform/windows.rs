@@ -452,3 +452,23 @@ pub fn dxgi_colorimetry(device_name: &str) -> Option<super::DxgiColorimetry> {
         None
     }
 }
+
+/// Copy a profile into Windows' color folder and add it to the system's list.
+pub fn install_profile(path: &std::path::Path) -> Result<(), String> {
+    use windows::Win32::UI::ColorSystem::InstallColorProfileW;
+    use windows::core::PCWSTR;
+    // SAFETY: plain call with a valid NUL-terminated path.
+    unsafe { InstallColorProfileW(PCWSTR::null(), &HSTRING::from(path.as_os_str())) }
+        .ok()
+        .map_err(|e| format!("could not install {}: {e}", path.display()))
+}
+
+/// Remove an installed profile (by file name) and delete its file.
+pub fn uninstall_profile(name: &str) -> Result<(), String> {
+    use windows::Win32::UI::ColorSystem::UninstallColorProfileW;
+    use windows::core::PCWSTR;
+    // SAFETY: plain call with valid arguments.
+    unsafe { UninstallColorProfileW(PCWSTR::null(), &HSTRING::from(name), true) }
+        .ok()
+        .map_err(|e| format!("could not uninstall {name}: {e}"))
+}

@@ -5,12 +5,15 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 
+mod calibrate;
 mod display_test;
 
 use colorprobe::device::measure::MeasureSettings;
 use colorprobe::color::patch_color::PatchColor;
 use colorprobe::explain::reading;
 use colorprobe::explain::topics;
+use colorprobe::color::mhc2_calibration::{Targets, WhiteTarget};
+use colorprobe::color::rgb_space::TransferFunction;
 use colorprobe::session::{Session, UnlockPolicy};
 
 #[derive(Parser)]
@@ -89,6 +92,22 @@ enum Command {
         /// Colors separated by semicolons.
         colors: String,
     },
+    /// Calibrate the display under the patch window and install an MHC2
+    /// profile for it (SDR with Auto Color Management on). Changes the
+    /// display's default color profile; the previous one stays associated.
+    Calibrate {
+        #[arg(long)]
+        ccss: Option<PathBuf>,
+        /// White to aim for: d65 or native.
+        #[arg(long, default_value = "d65")]
+        white: String,
+        /// Tone response: srgb, or a gamma such as 2.2.
+        #[arg(long, default_value = "srgb")]
+        tone: String,
+        /// Skip the "before" accuracy check.
+        #[arg(long)]
+        skip_baseline: bool,
+    },
     /// Show what a display profile (.icc/.icm) contains: primaries, vcgt, MHC2.
     Profile {
         /// Path to the profile, or a file name in the Windows color folder.
@@ -124,6 +143,18 @@ fn main() -> Result<()> {
         }
         Command::PatchWindow => colorprobe::gui::patch_window::run(),
         Command::Profile { file } => show_profile(&file),
+        Command::Calibrate { ccss, white, tone, skip_baseline } => {
+            let white = match white.to_ascii_lowercase().as_str() {
+                "d65" => WhiteTarget::D65,
+                "native" => WhiteTarget::Native,
+                other => anyhow::bail!("unknown white '{other}': use d65 or native"),
+            };
+            let tone = match tone.to_ascii_lowercase().as_str() {
+                "srgb" => TransferFunction::Srgb,
+                g => TransferFunction::Gamma(g.trim_start_matches("gamma").trim().parse().map_err(|_| anyhow::anyhow!("unknown tone '{g}': use srgb or a gamma like 2.2"))?),
+            };
+            calibrate::run(ccss.as_deref(), Targets { white, tone }, skip_baseline)
+        }
         Command::Ramp { ccss, from, to, steps } => display_test::ramp(ccss.as_deref(), from, to, steps),
         Command::Patches { ccss, colors } => {
             let list = colors

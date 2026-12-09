@@ -25,15 +25,15 @@ use colorprobe::session::{Session, UnlockPolicy};
 /// Time for the display (and Windows) to settle after a color change.
 const SETTLE: Duration = Duration::from_millis(800);
 
-struct Runner {
+pub(crate) struct Runner {
     session: Session,
-    window: PatchProcess,
-    display: Option<DisplayInfo>,
+    pub(crate) window: PatchProcess,
+    pub(crate) display: Option<DisplayInfo>,
     settings: MeasureSettings,
 }
 
 impl Runner {
-    fn show_and_measure(&mut self, label: &str, color: PatchColor) -> Result<Xyz> {
+    pub(crate) fn show_and_measure(&mut self, label: &str, color: PatchColor) -> Result<Xyz> {
         let swap = swap_color_for(color, self.display.as_ref());
         if !self.window.send(&Command::Color(swap)) {
             bail!("the patch window closed");
@@ -48,7 +48,7 @@ impl Runner {
 impl Runner {
     /// Connect the instrument, open the patch window fullscreen, and find
     /// out which display it is on.
-    fn open(ccss: Option<&Path>) -> Result<Runner> {
+    pub(crate) fn open(ccss: Option<&Path>) -> Result<Runner> {
         let mut session = Session::connect(UnlockPolicy::UserKeysOnly)?;
         if let Some(path) = ccss {
             session.use_ccss(path).with_context(|| format!("loading {}", path.display()))?;
@@ -85,7 +85,7 @@ impl Runner {
     }
 }
 
-fn print_insights(insights: &[Insight]) {
+pub(crate) fn print_insights(insights: &[Insight]) {
     for i in insights {
         println!("  {}\n    {}", i.heading, i.text.replace('\n', "\n    "));
     }
@@ -206,7 +206,7 @@ pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: 
 }
 
 /// Show one space's test patches and score them.
-fn measure_space(runner: &mut Runner, space: TestSpace, native: Option<&Triangle>) -> Result<SpaceResult> {
+pub(crate) fn measure_space(runner: &mut Runner, space: TestSpace, native: Option<&Triangle>) -> Result<SpaceResult> {
     eprintln!("{} accuracy:", space.name());
     let results = accuracy::test_patches(space)
         .iter()
@@ -215,11 +215,11 @@ fn measure_space(runner: &mut Runner, space: TestSpace, native: Option<&Triangle
     Ok(accuracy::evaluate(space, &results, native))
 }
 
-fn fmt_xy(xy: Option<Xy>) -> String {
+pub(crate) fn fmt_xy(xy: Option<Xy>) -> String {
     xy.map_or("—".into(), |xy| format!("{:.4},{:.4}", xy.x, xy.y))
 }
 
-fn print_space(r: &SpaceResult) {
+pub(crate) fn print_space(r: &SpaceResult) {
     println!("== {} ==", r.space.name());
     println!("  {:<12} {:>15} {:>15} {:>16} {:>7} {:>8}", "patch", "target xy", "measured xy", "Y % (target)", "ΔE00", "adapted");
     for p in &r.patches {

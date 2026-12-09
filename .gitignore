@@ -2,3 +2,4 @@
 unlock_keys.txt
 *.local.*
 
+/calibrations

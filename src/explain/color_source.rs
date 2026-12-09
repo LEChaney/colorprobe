@@ -22,7 +22,7 @@ use crate::color::icc::IccProfile;
 use crate::color::rgb_space::{RgbSpace, TransferFunction};
 use crate::color::xyz::{Xy, Xyz};
 use crate::platform::edid::{self, EdidColor};
-use crate::platform::{self, ProfileSetup};
+use crate::platform::{self, DxgiColorimetry, ProfileSetup};
 
 use super::accuracy::SpaceResult;
 use super::display_check::DisplayCheck;
@@ -35,6 +35,10 @@ pub struct DisplaySources {
     pub setup: Option<ProfileSetup>,
     /// The default profile, parsed (file path and contents).
     pub profile: Option<(PathBuf, Result<IccProfile, String>)>,
+    /// What Windows reports to apps through DXGI: the colorimetry it is using.
+    pub dxgi: Option<DxgiColorimetry>,
+    /// An installed profile whose primaries and luminance match DXGI's report.
+    pub dxgi_match: Option<PathBuf>,
 }
 
 impl DisplaySources {
@@ -46,16 +50,26 @@ impl DisplaySources {
             let parsed = IccProfile::load(&path).map_err(|e| e.to_string());
             (path, parsed)
         });
+        let dxgi = platform::dxgi_colorimetry(device_name);
+        let dxgi_match = dxgi.as_ref().and_then(find_matching_profile);
         DisplaySources {
             edid: platform::edid(device_name).as_deref().and_then(edid::parse),
             setup,
             profile,
+            dxgi,
+            dxgi_match,
         }
     }
 
     /// The candidate descriptions of the panel, as color spaces.
     pub fn descriptions(&self) -> Vec<Description> {
         let mut out = Vec::new();
+        if let Some(d) = &self.dxgi {
+            out.push(Description {
+                label: "Windows' report to apps (DXGI)".into(),
+                space: space_from(d.red, d.green, d.blue, d.white),
+            });
+        }
         if let Some(e) = &self.edid {
             out.push(Description {
                 label: "EDID (what the monitor reports)".into(),
@@ -73,6 +87,29 @@ impl DisplaySources {
         }
         out
     }
+}
+
+/// Look through the installed profiles for one whose primaries, white and
+/// luminance match what DXGI reports: that is the profile Windows loaded.
+pub fn find_matching_profile(dxgi: &DxgiColorimetry) -> Option<PathBuf> {
+    let close = |a: Xy, b: Xy| (a.x - b.x).abs() < 0.0015 && (a.y - b.y).abs() < 0.0015;
+    let entries = std::fs::read_dir(platform::color_directory()).ok()?;
+    entries.flatten().map(|e| e.path()).find(|path| {
+        let is_profile = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("icm") || e.eq_ignore_ascii_case("icc"));
+        if !is_profile {
+            return false;
+        }
+        let Ok(p) = IccProfile::load(path) else { return false };
+        let (Some([r, g, b]), Some(w)) = (p.primaries(), p.white) else { return false };
+        let lum_ok = match (&p.mhc2, p.luminance) {
+            (Some(m), _) => (m.max_nits - dxgi.max_nits).abs() < 1.0,
+            (None, Some(l)) => (l - dxgi.max_nits).abs() < 1.0,
+            _ => false,
+        };
+        lum_ok && close(r, dxgi.red) && close(g, dxgi.green) && close(b, dxgi.blue) && close(w, dxgi.white)
+    })
 }
 
 /// One idea of what the panel's primaries and white are.
@@ -273,6 +310,28 @@ pub fn summarize(sources: &DisplaySources, actual: Option<&Description>, hypothe
             Tone::Warning,
         )),
         (None, None) => {}
+    }
+
+    if let Some(d) = &sources.dxgi {
+        let text = match &sources.dxgi_match {
+            Some(path) => format!(
+                "Windows reports red {:.4}, {:.4}, green {:.4}, {:.4}, blue {:.4}, {:.4}, white \
+                 {:.4}, {:.4}, {:.3}–{:.0} cd/m². These match the installed profile {} exactly, \
+                 so that is the profile Windows has loaded for this display, whatever the \
+                 association lists say.",
+                d.red.x, d.red.y, d.green.x, d.green.y, d.blue.x, d.blue.y, d.white.x, d.white.y,
+                d.min_nits, d.max_nits,
+                path.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+            ),
+            None => format!(
+                "Windows reports red {:.4}, {:.4}, green {:.4}, {:.4}, blue {:.4}, {:.4}, white \
+                 {:.4}, {:.4}, {:.3}–{:.0} cd/m² to apps (DXGI). This is the closest thing to \
+                 \"what ACM is using\" that Windows exposes.",
+                d.red.x, d.red.y, d.green.x, d.green.y, d.blue.x, d.blue.y, d.white.x, d.white.y,
+                d.min_nits, d.max_nits
+            ),
+        };
+        out.push(Insight::new("What Windows says it is using", text, Tone::Info));
     }
 
     if let [best, rest @ ..] = hypotheses

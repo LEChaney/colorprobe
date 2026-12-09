@@ -38,8 +38,9 @@ Display Pro HL on Windows 11.
   how each file's spectra would split. The Sensor tab plots the spectra inside
   any CCSS file.
 * **See where Windows gets each display's colors.** The Display check's third
-  section reads the display's EDID and default profile (primaries, vcgt,
-  MHC2), compares them with the measured primaries, and predicts the sRGB test
+  section reads the display's EDID, default profile (primaries, vcgt, MHC2)
+  and the colorimetry Windows reports to apps (DXGI), names the installed
+  profile that matches it, compares them with the measured primaries, and predicts the sRGB test
   under each description to show which one Windows used. **Compare without
   the profile** reruns the sRGB test with the display's profile associations
   removed, then restores them.
@@ -98,7 +99,10 @@ colorprobe info                 identity, firmware, sensor peaks
 colorprobe unlock               unlock once via ArgyllCMS
 colorprobe measure [--ccss FILE] [--rgb 255,0,0] [--count N] [--ms 200]
 colorprobe explain [TOPIC]      read an explanation in the terminal
-colorprobe displays             each display's color mode, EDID primaries and default profile
+colorprobe displays             each display's color mode, EDID, DXGI colorimetry and profiles
+colorprobe profile FILE         what a display profile contains (primaries, vcgt, MHC2 matrix and curves)
+colorprobe ramp [--from R,G,B] [--to R,G,B] [--steps N]
+                                step through 8-bit colors and flag codes whose color jumps
 colorprobe test-display [--ccss FILE] [--spaces srgb,p3,adobe,rec2020|all|none] [--no-native] [--profile-ab]
                                 native gamut + color space accuracy, patch window fullscreen
 ```

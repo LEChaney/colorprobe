@@ -45,6 +45,46 @@ impl Runner {
     }
 }
 
+impl Runner {
+    /// Connect the instrument, open the patch window fullscreen, and find
+    /// out which display it is on.
+    fn open(ccss: Option<&Path>) -> Result<Runner> {
+        let mut session = Session::connect(UnlockPolicy::UserKeysOnly)?;
+        if let Some(path) = ccss {
+            session.use_ccss(path).with_context(|| format!("loading {}", path.display()))?;
+        }
+        let mut window = PatchProcess::spawn(|| {})?;
+        // Wait for the window to report which display it is on.
+        let mut monitor = None;
+        while let Some(r) = window.recv_timeout(Duration::from_secs(10)) {
+            match r {
+                Report::Monitor(m) => {
+                    monitor = Some(m);
+                    break;
+                }
+                Report::Error(e) => bail!("patch window: {e}"),
+                Report::Closed => bail!("the patch window closed"),
+                _ => {}
+            }
+        }
+        let display = monitor.as_deref().and_then(platform::display_named);
+        window.send(&Command::Fullscreen(true));
+        std::thread::sleep(Duration::from_secs(2));
+
+        println!(
+            "Display: {}\nCalibration: {:?}\n",
+            display.as_ref().map_or("unknown".into(), |d| format!("{} — {}", d.short_name(), d.mode.label())),
+            session.calibration().source
+        );
+        Ok(Runner {
+            session,
+            window,
+            display,
+            settings: MeasureSettings::default(),
+        })
+    }
+}
+
 fn print_insights(insights: &[Insight]) {
     for i in insights {
         println!("  {}\n    {}", i.heading, i.text.replace('\n', "\n    "));
@@ -52,40 +92,8 @@ fn print_insights(insights: &[Insight]) {
 }
 
 pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: bool, test_profile: Option<&str>) -> Result<()> {
-    let mut session = Session::connect(UnlockPolicy::UserKeysOnly)?;
-    if let Some(path) = ccss {
-        session.use_ccss(path).with_context(|| format!("loading {}", path.display()))?;
-    }
-    let mut window = PatchProcess::spawn(|| {})?;
-    // Wait for the window to report which display it is on.
-    let mut monitor = None;
-    while let Some(r) = window.recv_timeout(Duration::from_secs(10)) {
-        match r {
-            Report::Monitor(m) => {
-                monitor = Some(m);
-                break;
-            }
-            Report::Error(e) => bail!("patch window: {e}"),
-            Report::Closed => bail!("the patch window closed"),
-            _ => {}
-        }
-    }
-    let display = monitor.as_deref().and_then(platform::display_named);
-    window.send(&Command::Fullscreen(true));
-    std::thread::sleep(Duration::from_secs(2));
-
-    let mode = display.as_ref().map(|d| d.mode);
-    println!(
-        "Display: {}\nCalibration: {:?}\n",
-        display.as_ref().map_or("unknown".into(), |d| format!("{} — {}", d.short_name(), d.mode.label())),
-        session.calibration().source
-    );
-    let mut runner = Runner {
-        session,
-        window,
-        display,
-        settings: MeasureSettings::default(),
-    };
+    let mut runner = Runner::open(ccss)?;
+    let mode = runner.display.as_ref().map(|d| d.mode);
     let ctx = Context::new();
 
     let mut check: Option<DisplayCheck> = None;
@@ -249,6 +257,52 @@ fn print_profile_comparison(with: &SpaceResult, without: &SpaceResult, other: &s
     let (wa, wb) = (accuracy::averages(with), accuracy::averages(without));
     println!("  average ΔE00: current {:.2} (white-adapted {:.2}), other {:.2} (white-adapted {:.2})", wa.0, wa.1, wb.0, wb.1);
     println!();
+}
+
+/// Step through 8-bit colors from `from` to `to` (untagged, like ordinary
+/// apps) and report how each step's chromaticity departs from its
+/// neighbours. Banding or contour artifacts show up as single codes whose
+/// color jumps away and back.
+pub fn ramp(ccss: Option<&Path>, from: [u8; 3], to: [u8; 3], steps: usize) -> Result<()> {
+    let mut runner = Runner::open(ccss)?;
+    let steps = steps.max(2);
+    let mut rows: Vec<([u8; 3], Xyz)> = Vec::new();
+    for i in 0..steps {
+        let t = i as f64 / (steps - 1) as f64;
+        let rgb: [u8; 3] = std::array::from_fn(|c| (f64::from(from[c]) + t * (f64::from(to[c]) - f64::from(from[c]))).round() as u8);
+        if rows.last().is_some_and(|(prev, _)| *prev == rgb) {
+            continue;
+        }
+        let xyz = runner.show_and_measure(&format!("{},{},{}", rgb[0], rgb[1], rgb[2]), PatchColor::Untagged8(rgb))?;
+        rows.push((rgb, xyz));
+    }
+    runner.window.send(&Command::Quit);
+
+    println!("== Ramp {:?} -> {:?} ==", from, to);
+    println!("  {:<13} {:>10} {:>15} {:>9} {:>9}  note", "rgb", "cd/m²", "xy", "du′", "dv′");
+    for (i, (rgb, xyz)) in rows.iter().enumerate() {
+        let uv = xyz.uv();
+        // Departure from the average of the two neighbours.
+        let dev = (i > 0 && i + 1 < rows.len())
+            .then(|| Some((rows[i - 1].1.uv()?, rows[i + 1].1.uv()?, uv?)))
+            .flatten()
+            .map(|(a, b, c)| (c.u - (a.u + b.u) / 2.0, c.v - (a.v + b.v) / 2.0));
+        let note = match dev {
+            Some((du, dv)) if du.hypot(dv) > 0.002 => {
+                if du > 0.0 && dv < 0.0 { "jump toward magenta/violet" } else if dv > 0.0 && du < 0.0 { "jump toward green" } else { "jump" }
+            }
+            _ => "",
+        };
+        println!(
+            "  {:<13} {:>10.3} {:>15} {:>9} {:>9}  {note}",
+            format!("{},{},{}", rgb[0], rgb[1], rgb[2]),
+            xyz.y,
+            fmt_xy(xyz.xy()),
+            dev.map_or("".into(), |d| format!("{:+.4}", d.0)),
+            dev.map_or("".into(), |d| format!("{:+.4}", d.1)),
+        );
+    }
+    Ok(())
 }
 
 /// Parse "srgb,p3,adobe,rec2020" (or "all").

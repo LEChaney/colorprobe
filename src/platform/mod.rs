@@ -254,6 +254,38 @@ pub fn undo_test_profile(device_name: &str, name: &str, previous: Option<&str>) 
     }
 }
 
+/// The display colorimetry DXGI hands to apps (IDXGIOutput6::GetDesc1).
+///
+/// This is the "physical color volume" Windows reports for the output: the
+/// same numbers games and HDR apps read. Microsoft does not document where
+/// they come from (EDID, DisplayID, driver or a profile), so comparing them
+/// with the EDID and with measurements shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DxgiColorimetry {
+    pub red: crate::color::xyz::Xy,
+    pub green: crate::color::xyz::Xy,
+    pub blue: crate::color::xyz::Xy,
+    pub white: crate::color::xyz::Xy,
+    pub min_nits: f64,
+    pub max_nits: f64,
+    pub max_full_frame_nits: f64,
+    pub bits_per_color: u32,
+    /// `DXGI_COLOR_SPACE_TYPE`: 0 = sRGB (SDR or ACM), 12 = HDR10.
+    pub color_space: i32,
+}
+
+pub fn dxgi_colorimetry(device_name: &str) -> Option<DxgiColorimetry> {
+    #[cfg(windows)]
+    {
+        windows::dxgi_colorimetry(device_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_name;
+        None
+    }
+}
+
 /// Keep the screen on (no display sleep or screensaver) while the calling
 /// thread lives. Measurements of a sleeping screen are meaningless.
 pub fn keep_display_awake() {

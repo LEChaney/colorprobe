@@ -67,6 +67,26 @@ enum Command {
         #[arg(long)]
         test_profile: Option<String>,
     },
+    /// Step through 8-bit colors and flag codes whose color jumps (banding,
+    /// contour lines). Uses the patch window, fullscreen.
+    Ramp {
+        #[arg(long)]
+        ccss: Option<PathBuf>,
+        /// Start color, e.g. 64,64,64.
+        #[arg(long, value_parser = parse_rgb, default_value = "0,0,0")]
+        from: [u8; 3],
+        /// End color, e.g. 255,255,255.
+        #[arg(long, value_parser = parse_rgb, default_value = "255,255,255")]
+        to: [u8; 3],
+        /// Number of steps.
+        #[arg(long, default_value_t = 64)]
+        steps: usize,
+    },
+    /// Show what a display profile (.icc/.icm) contains: primaries, vcgt, MHC2.
+    Profile {
+        /// Path to the profile, or a file name in the Windows color folder.
+        file: PathBuf,
+    },
     /// Internal: the patch window process the GUI starts.
     #[command(hide = true)]
     PatchWindow,
@@ -96,6 +116,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::PatchWindow => colorprobe::gui::patch_window::run(),
+        Command::Profile { file } => show_profile(&file),
+        Command::Ramp { ccss, from, to, steps } => display_test::ramp(ccss.as_deref(), from, to, steps),
         Command::TestDisplay {
             ccss,
             no_native,
@@ -176,6 +198,46 @@ fn displays() {
     }
 }
 
+fn show_profile(file: &std::path::Path) -> Result<()> {
+    use colorprobe::color::icc::IccProfile;
+    let path = if file.exists() { file.to_path_buf() } else { colorprobe::platform::color_directory().join(file) };
+    let p = IccProfile::load(&path).with_context(|| format!("reading {}", path.display()))?;
+    let fmt = |xy: colorprobe::color::xyz::Xy| format!("{:.4}, {:.4}", xy.x, xy.y);
+    println!("{}", path.display());
+    println!("  Description: {}", p.description.as_deref().unwrap_or("-"));
+    println!("  Tags:        {}", p.tags.join(" "));
+    if let Some([r, g, b]) = p.primaries() {
+        println!("  Primaries:   R {}  G {}  B {}", fmt(r), fmt(g), fmt(b));
+    }
+    if let Some(w) = p.white {
+        println!("  White:       {}", fmt(w));
+    }
+    if let Some(l) = p.luminance {
+        println!("  Luminance:   {l:.1} cd/m2");
+    }
+    println!("  vcgt:        {}", if p.has_vcgt { "yes" } else { "no" });
+    if let Some(m) = &p.mhc2 {
+        println!("  MHC2:        {:.4}-{:.1} cd/m2, {}-entry curves", m.min_nits, m.max_nits, m.lut_size);
+        for row in &m.matrix {
+            println!("               [{:+.5} {:+.5} {:+.5} {:+.5}]", row[0], row[1], row[2], row[3]);
+        }
+        for (name, lut) in ["red", "green", "blue"].iter().zip(&m.luts) {
+            let drops = lut.windows(2).filter(|w| w[1] < w[0]).count();
+            let steps: Vec<f64> = lut.windows(2).map(|w| w[1] - w[0]).collect();
+            let max_step = steps.iter().cloned().fold(0.0, f64::max);
+            println!(
+                "               {name:5} curve: {:.4} .. {:.4}, {} decreasing steps, largest step {:.4} (mean {:.4})",
+                lut.first().copied().unwrap_or(0.0),
+                lut.last().copied().unwrap_or(0.0),
+                drops,
+                max_step,
+                steps.iter().sum::<f64>() / steps.len().max(1) as f64
+            );
+        }
+    }
+    Ok(())
+}
+
 /// What Windows knows about a display's colors: EDID and profiles.
 fn print_color_sources(device_name: &str) {
     use colorprobe::explain::color_source::DisplaySources;
@@ -191,6 +253,23 @@ fn print_color_sources(device_name: &str) {
             fmt(e.white),
             if e.green_blue_swapped() { "  (green and blue swapped!)" } else { "" }
         );
+    }
+    if let Some(c) = &sources.dxgi {
+        println!(
+            "  DXGI:      R {}  G {}  B {}  W {}  {:.3}-{:.0} cd/m2 (full frame {:.0}), {} bits, color space {}",
+            fmt(c.red),
+            fmt(c.green),
+            fmt(c.blue),
+            fmt(c.white),
+            c.min_nits,
+            c.max_nits,
+            c.max_full_frame_nits,
+            c.bits_per_color,
+            c.color_space
+        );
+    }
+    if let Some(m) = &sources.dxgi_match {
+        println!("             matches installed profile {}", m.display());
     }
     if let Some(s) = &sources.setup {
         println!(

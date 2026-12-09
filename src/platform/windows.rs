@@ -416,3 +416,39 @@ pub fn remove_profile(device_name: &str, name: &str) -> Result<(), String> {
     }
     .map_err(|e| format!("could not remove {name}: {e}"))
 }
+
+/// What DXGI reports for the output with this GDI name.
+pub fn dxgi_colorimetry(device_name: &str) -> Option<super::DxgiColorimetry> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6};
+    use windows::core::Interface;
+    // SAFETY: COM calls on valid interfaces; loops end when DXGI reports no more items.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut a = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(a) {
+            a += 1;
+            let mut o = 0;
+            while let Ok(output) = adapter.EnumOutputs(o) {
+                o += 1;
+                let Ok(out6) = output.cast::<IDXGIOutput6>() else { continue };
+                let Ok(d) = out6.GetDesc1() else { continue };
+                if !wide_to_string(&d.DeviceName).eq_ignore_ascii_case(device_name) {
+                    continue;
+                }
+                let xy = |p: [f32; 2]| crate::color::xyz::Xy::new(f64::from(p[0]), f64::from(p[1]));
+                return Some(super::DxgiColorimetry {
+                    red: xy(d.RedPrimary),
+                    green: xy(d.GreenPrimary),
+                    blue: xy(d.BluePrimary),
+                    white: xy(d.WhitePoint),
+                    min_nits: f64::from(d.MinLuminance),
+                    max_nits: f64::from(d.MaxLuminance),
+                    max_full_frame_nits: f64::from(d.MaxFullFrameLuminance),
+                    bits_per_color: d.BitsPerColor,
+                    color_space: d.ColorSpace.0,
+                });
+            }
+        }
+        None
+    }
+}

@@ -46,6 +46,8 @@ pub struct Mhc2 {
     pub matrix: [[f64; 4]; 3],
     /// Entries per channel in the output lookup tables.
     pub lut_size: u32,
+    /// The red, green and blue output curves (0..1 in, 0..1 out).
+    pub luts: [Vec<f64>; 3],
 }
 
 impl Mhc2 {
@@ -190,11 +192,19 @@ fn mhc2_tag(d: &[u8]) -> Option<Mhc2> {
             *v = s15f16(d, m_off + 4 * (4 * r + c))?;
         }
     }
+    // Each curve is an `sf32` element: type, reserved, then the values.
+    let lut = |at: usize| -> Option<Vec<f64>> {
+        let off = be_u32(d, at)? as usize;
+        (d.get(off..off + 4)? == b"sf32").then_some(())?;
+        (0..lut_size as usize).map(|i| s15f16(d, off + 8 + 4 * i)).collect()
+    };
+    let luts = [lut(24).unwrap_or_default(), lut(28).unwrap_or_default(), lut(32).unwrap_or_default()];
     Some(Mhc2 {
         min_nits,
         max_nits,
         matrix,
         lut_size,
+        luts,
     })
 }
 

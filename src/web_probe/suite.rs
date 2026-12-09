@@ -116,7 +116,7 @@ impl Suite {
 }
 
 const SDR_LEVELS: [u8; 16] = [0, 5, 10, 16, 24, 32, 48, 64, 80, 96, 128, 160, 192, 224, 240, 255];
-const PQ_LADDER: [f64; 18] =
+pub const PQ_LADDER: [f64; 18] =
     [1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 150.0, 203.0, 300.0, 400.0, 500.0, 600.0, 800.0, 1000.0, 1500.0, 2000.0, 4000.0, 10000.0];
 const GAMUT_SPACES: [(&str, &str); 3] = [("sRGB", "srgb"), ("Display P3", "display-p3"), ("Rec.2020", "rec2020")];
 const IMAGE_COLORS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [128, 128, 128]];
@@ -238,8 +238,33 @@ fn hdr_report(readings: &[Xyz]) -> String {
         fmt_xy(sdr_white.xy()),
         png_white.y
     );
+    pq_table(&mut s, &steps, &readings[2..], sdr_white);
+    if !sum.hdr_active {
+        s.push_str("  Nothing got brighter than SDR white: this browser or display showed the HDR images as SDR.\n");
+    }
+    s
+}
+
+/// Windows' own HDR path: scRGB from a native window, which Windows sends
+/// to the display as absolute PQ. `ladder` follows [`PQ_LADDER`].
+pub fn native_hdr_report(sdr_white: Xyz, ladder: &[Xyz]) -> String {
+    let mut s = String::from("== Windows HDR (scRGB → PQ, native window) ==\n");
+    let steps: Vec<PqStep> =
+        PQ_LADDER.iter().zip(ladder).map(|(&r, xyz)| PqStep { requested: r, measured: xyz.y }).collect();
+    let _ = writeln!(s, "  SDR white (untagged 8-bit white): {:.1} cd/m² at xy {}", sdr_white.y, fmt_xy(sdr_white.xy()));
+    pq_table(&mut s, &steps, ladder, sdr_white);
+    s.push_str(
+        "  Windows asks for these luminances exactly (scRGB 1.0 = 80 cd/m²). Where the display falls short,\n  \
+         it is the display's own tone mapping, or the limits Windows HDR Calibration stored for it.\n",
+    );
+    s
+}
+
+/// The requested/measured table and its summary lines.
+fn pq_table(s: &mut String, steps: &[PqStep], readings: &[Xyz], sdr_white: Xyz) {
+    let sum = analysis::summarize_pq(steps, sdr_white.y);
     let _ = writeln!(s, "  {:>9} {:>10} {:>8} {:>15}", "requested", "measured", "ratio", "xy");
-    for (st, xyz) in steps.iter().zip(&readings[2..]) {
+    for (st, xyz) in steps.iter().zip(readings) {
         let _ = writeln!(s, "  {:>9.0} {:>10.2} {:>8.3} {:>15}", st.requested, st.measured, st.measured / st.requested, fmt_xy(xyz.xy()));
     }
     let _ = writeln!(
@@ -261,10 +286,6 @@ fn hdr_report(readings: &[Xyz]) -> String {
             sum.tracks_scaled_to.map_or("—".into(), |v| format!("{v:.0} cd/m²"))
         );
     }
-    if !sum.hdr_active {
-        s.push_str("  Nothing got brighter than SDR white: this browser or display showed the HDR images as SDR.\n");
-    }
-    s
 }
 
 fn images_report(readings: &[Xyz]) -> String {
@@ -357,6 +378,16 @@ pub fn size_comparison(suite: Suite, small_area: f64, small: &[Xyz], full: &[Xyz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_hdr_report_recognizes_absolute_pq_with_a_peak() {
+        let gray = |y: f64| Xyz { x: y * 0.9505, y, z: y * 1.089 };
+        // An ideal display: exact up to 1000 cd/m², clipped there.
+        let ladder: Vec<Xyz> = PQ_LADDER.iter().map(|&n| gray(n.min(1000.0))).collect();
+        let r = native_hdr_report(gray(200.0), &ladder);
+        assert!(r.contains("Follows absolute PQ (±10%) up to: 1000 cd/m²"), "{r}");
+        assert!(!r.contains("Relative, not absolute"), "{r}");
+    }
 
     #[test]
     fn every_suite_reports_on_its_own_patches() {

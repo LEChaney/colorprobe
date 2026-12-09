@@ -272,6 +272,15 @@ pub fn save_results(text: &str, client: Option<&crate::web_probe::ClientInfo>) -
     Ok(path)
 }
 
+/// Write a report to `web-probe-results/<time> <name>.txt`.
+pub fn save_named(text: &str, name: &str) -> std::io::Result<std::path::PathBuf> {
+    let dir = std::env::current_dir()?.join("web-probe-results");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{} {name}.txt", suite::file_stamp()));
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
 fn size_label(area: f64) -> String {
     if area >= 0.999 { "full screen".into() } else { format!("{:.0}% of the screen", area * 100.0) }
 }

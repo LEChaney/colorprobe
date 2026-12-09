@@ -44,7 +44,38 @@ fn contents(app: &mut App, ui: &mut Ui) {
 
     ui.add_space(8.0);
     ui.separator();
+    hdr_section(app, ui);
+
+    ui.add_space(8.0);
+    ui.separator();
     sources_section(app, ui);
+}
+
+// ----- Windows' own HDR path --------------------------------------------------
+
+fn hdr_section(app: &mut App, ui: &mut Ui) {
+    ui.heading("Windows HDR luminance");
+    ui.label(
+        "Shows gray at 18 luminances from 1 to 10,000 cd/m², drawn by this app in scRGB, which Windows \
+         sends to the display as absolute PQ: what native HDR apps, games and video players get. Compare \
+         with the Web probe's HDR test, where the browser decides how to map HDR images.",
+    );
+    let hdr = app.patch_display_is_hdr();
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(can_start(app) && hdr, egui::Button::new(RichText::new("Run HDR luminance test").strong()))
+            .clicked()
+        {
+            app.request_run(super::app::PendingRun::HdrLadder);
+        }
+        ui.small(if hdr { "19 patches, about 30 s" } else { "Turn on HDR for the patch window's display first." });
+    });
+    if let Some(report) = app.hdr_ladder_report.clone() {
+        if ui.button("Copy").clicked() {
+            ui.ctx().copy_text(report.clone());
+        }
+        ui.monospace(report);
+    }
 }
 
 // ----- 3. where Windows gets the display's colors ----------------------------

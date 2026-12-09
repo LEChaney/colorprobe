@@ -78,6 +78,8 @@ pub enum RunKind {
     Accuracy(Vec<TestSpace>),
     /// The sRGB test again, with the display's profiles removed.
     NoProfile,
+    /// SDR white, then a luminance ladder in absolute scRGB (HDR mode only).
+    HdrLadder,
 }
 
 /// Progress through a display check or accuracy test.
@@ -101,6 +103,7 @@ pub enum PendingRun {
     AccuracyTest,
     ProfileComparison,
     WebRun,
+    HdrLadder,
 }
 
 pub struct App {
@@ -144,6 +147,8 @@ pub struct App {
     pub last_accuracy: Vec<SpaceResult>,
     /// The display's color mode during the last accuracy test.
     pub last_accuracy_mode: Option<ColorMode>,
+    /// Report of the last Windows HDR ladder.
+    pub hdr_ladder_report: Option<String>,
     /// Which space's accuracy results are shown.
     pub accuracy_view: usize,
     /// User option: switch ACM off for the display check, then back on.
@@ -219,6 +224,7 @@ impl App {
             accuracy_selected: [true; 4],
             last_accuracy: Vec::new(),
             last_accuracy_mode: None,
+            hdr_ladder_report: None,
             accuracy_view: 0,
             acm_off_during_check: false,
             acm_to_restore: None,
@@ -331,6 +337,35 @@ impl App {
         }
         let steps = CHECK_STEPS.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect();
         self.start_run(RunKind::Native, steps, settle, mode);
+    }
+
+    /// Is the patch window on a display in Windows HDR mode?
+    pub fn patch_display_is_hdr(&self) -> bool {
+        self.patch.display.as_ref().is_some_and(|d| d.mode == ColorMode::Hdr)
+    }
+
+    /// Measure Windows' own HDR path: SDR white, then gray at each ladder
+    /// luminance, sent as scRGB so Windows outputs it as absolute PQ.
+    pub fn start_hdr_ladder(&mut self) {
+        if !self.patch_display_is_hdr() {
+            self.error = Some("The Windows HDR test needs the patch window on a display with HDR turned on.".into());
+            return;
+        }
+        // The patch window's scRGB means "1.0 = SDR white" and is scaled by
+        // SDR white / 80 on the way out, so divide by SDR white to ask for
+        // absolute luminance.
+        let Some(sdr_white) = self.patch.display.as_ref().and_then(|d| d.sdr_white_nits) else {
+            self.error = Some("Windows didn't report this display's SDR white level, needed for the HDR test.".into());
+            return;
+        };
+        let mut steps = vec![("SDR white".to_owned(), PatchColor::Untagged8([255, 255, 255]))];
+        steps.extend(
+            crate::web_probe::suite::PQ_LADDER
+                .iter()
+                .map(|&n| (format!("{n:.0} cd/m²"), PatchColor::ScRgb([n / sdr_white; 3]))),
+        );
+        let mode = self.patch.display.as_ref().map(|d| d.mode);
+        self.start_run(RunKind::HdrLadder, steps, Duration::from_millis(1500), mode);
     }
 
     /// Start the color space accuracy test for the selected spaces.
@@ -465,6 +500,7 @@ impl App {
             PendingRun::AccuracyTest => self.start_accuracy_test(),
             PendingRun::ProfileComparison => self.start_profile_comparison(),
             PendingRun::WebRun => self.start_web_run(),
+            PendingRun::HdrLadder => self.start_hdr_ladder(),
         }
     }
 
@@ -591,6 +627,18 @@ impl App {
         if run.step < run.steps.len() {
             self.patch.color = run.steps[run.step].1;
             run.measure_after = Instant::now() + Duration::from_millis(800);
+            return;
+        }
+        if matches!(run.kind, RunKind::HdrLadder) {
+            let body = crate::web_probe::suite::native_hdr_report(run.results[0], &run.results[1..]);
+            let report = format!("Spectral correction: {}\n{body}", self.calibration_label());
+            match super::web_tab::save_named(&report, "Windows HDR native") {
+                Ok(path) => self.info = Some(format!("Windows HDR results saved to {}", path.display())),
+                Err(e) => self.error = Some(format!("Could not save the Windows HDR results: {e}")),
+            }
+            self.hdr_ladder_report = Some(report);
+            self.check = None;
+            self.patch.color = PatchColor::ScRgb([1.0, 1.0, 1.0]);
             return;
         }
         if matches!(run.kind, RunKind::NoProfile) {

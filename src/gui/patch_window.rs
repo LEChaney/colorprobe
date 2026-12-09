@@ -32,6 +32,8 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// Entry point for `colorprobe patch-window`.
 pub fn run() -> Result<()> {
+    // While a patch is up, the screen must not go to sleep mid-measurement.
+    crate::platform::keep_display_awake();
     let event_loop = EventLoop::<Command>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
     // Commands arrive on stdin; when the app goes away stdin closes and we quit.

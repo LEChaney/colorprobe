@@ -371,3 +371,12 @@ pub fn restore_profiles(device_name: &str, setup: &ProfileSetup) -> Result<(), S
     }
     Ok(())
 }
+
+/// Ask Windows not to turn the display off while this thread runs.
+pub fn keep_display_awake() {
+    use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+    // SAFETY: plain call; the state lasts until the thread exits.
+    unsafe {
+        SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    }
+}

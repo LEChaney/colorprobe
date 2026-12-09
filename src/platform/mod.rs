@@ -208,6 +208,13 @@ pub fn restore_profiles(device_name: &str, setup: &ProfileSetup) -> Result<(), S
     }
 }
 
+/// Keep the screen on (no display sleep or screensaver) while the calling
+/// thread lives. Measurements of a sleeping screen are meaningless.
+pub fn keep_display_awake() {
+    #[cfg(windows)]
+    windows::keep_display_awake();
+}
+
 /// The display with this GDI device name, if known.
 pub fn display_named(device_name: &str) -> Option<DisplayInfo> {
     displays().into_iter().find(|d| d.device_name.eq_ignore_ascii_case(device_name))

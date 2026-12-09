@@ -90,6 +90,13 @@ impl DisplayCheck {
 pub fn summarize(ctx: &Context, check: &DisplayCheck) -> Vec<Insight> {
     let mut out = Vec::new();
 
+    if check.white.y < 2.0 || (check.black.y > 1e-4 && check.white.y < 5.0 * check.black.y) {
+        out.push(Insight::new(
+            "The screen may have been off",
+            "White was hardly brighter than black, so the instrument was probably not seeing              the patches: the display may have gone to sleep, or the sensor is not on the patch              window. The numbers below are not meaningful; run the check again.",
+            Tone::Warning,
+        ));
+    }
     out.push(Insight::new("Peak white", describe_luminance(check.white.y), Tone::Info));
 
     let contrast = if check.black.y > 1e-4 {

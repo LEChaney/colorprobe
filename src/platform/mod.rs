@@ -14,8 +14,11 @@
 //! [`displays`] asks Windows for each display's mode. On other systems it
 //! returns nothing and the app makes no claims about color management.
 
+pub mod edid;
 #[cfg(windows)]
 mod windows;
+
+use std::path::PathBuf;
 
 /// How the OS treats colors on one display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +130,80 @@ pub fn set_auto_color_management(device_name: &str, enabled: bool) -> Result<(),
     #[cfg(not(windows))]
     {
         let _ = (device_name, enabled);
+        Err("only supported on Windows".into())
+    }
+}
+
+/// The display profiles Windows has associated with one display, for SDR
+/// (including Auto Color Management).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileSetup {
+    /// True if the display uses per-user associations, false for system-wide.
+    pub per_user: bool,
+    /// All associated profile file names, in Windows' order.
+    pub profiles: Vec<String>,
+    /// The default (active) one, if any.
+    pub default_profile: Option<String>,
+}
+
+/// The raw EDID the display sent, as Windows stored it.
+pub fn edid(device_name: &str) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        windows::edid(device_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_name;
+        None
+    }
+}
+
+/// Which profiles are associated with this display.
+pub fn profile_setup(device_name: &str) -> Option<ProfileSetup> {
+    #[cfg(windows)]
+    {
+        windows::profile_setup(device_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_name;
+        None
+    }
+}
+
+/// Where installed color profiles live.
+pub fn color_directory() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    root.join(r"System32\spool\drivers\color")
+}
+
+/// Remove every SDR profile association from a display, so Windows falls
+/// back to the EDID. Returns what was there, for [`restore_profiles`].
+///
+/// This changes a system setting; callers must restore it. The profile files
+/// themselves are not touched.
+pub fn remove_profiles(device_name: &str) -> Result<ProfileSetup, String> {
+    #[cfg(windows)]
+    {
+        windows::remove_profiles(device_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_name;
+        Err("only supported on Windows".into())
+    }
+}
+
+/// Put back the associations [`remove_profiles`] took away, same default.
+pub fn restore_profiles(device_name: &str, setup: &ProfileSetup) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::restore_profiles(device_name, setup)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_name, setup);
         Err("only supported on Windows".into())
     }
 }

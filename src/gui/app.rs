@@ -10,6 +10,8 @@ use egui::{Color32, RichText};
 use crate::color::calibration::{Calibration, CalibrationSource};
 use crate::color::patch_color::{PatchColor, StandardSpace};
 use crate::color::{ccss, ccss_match};
+use crate::explain::color_source::DisplaySources;
+use crate::platform::ProfileSetup;
 use crate::color::rgb_space::RgbSpace;
 use crate::color::xyz::Xyz;
 use crate::device::Identity;
@@ -68,6 +70,8 @@ pub enum RunKind {
     Native,
     /// Color space accuracy tests, one block of patches per space.
     Accuracy(Vec<TestSpace>),
+    /// The sRGB test again, with the display's profiles removed.
+    NoProfile,
 }
 
 /// Progress through a display check or accuracy test.
@@ -129,6 +133,12 @@ pub struct App {
     pub acm_off_during_check: bool,
     /// A display whose ACM this app switched off and must switch back on.
     acm_to_restore: Option<String>,
+    /// Profile associations this app removed and must put back (display, what was there).
+    profiles_to_restore: Option<(String, ProfileSetup)>,
+    /// What Windows knows about the patch window's display (GDI name, sources).
+    pub color_sources: Option<(String, DisplaySources)>,
+    /// sRGB results with the current profile and with none.
+    pub profile_comparison: Option<(SpaceResult, SpaceResult)>,
 
     pub learn_topic: usize,
 
@@ -187,6 +197,9 @@ impl App {
             accuracy_view: 0,
             acm_off_during_check: false,
             acm_to_restore: None,
+            profiles_to_restore: None,
+            color_sources: None,
+            profile_comparison: None,
             learn_topic: 0,
             tour,
             screenshot_status: Default::default(),
@@ -347,6 +360,53 @@ impl App {
     pub fn cancel_display_check(&mut self) {
         self.check = None;
         self.restore_acm();
+        self.restore_profiles();
+    }
+
+    /// The last sRGB accuracy result, if the last test included sRGB.
+    pub fn last_srgb(&self) -> Option<&SpaceResult> {
+        self.last_accuracy.iter().find(|r| r.space == TestSpace::Srgb8)
+    }
+
+    /// Read (again) what Windows knows about the patch window's display.
+    pub fn refresh_color_sources(&mut self) {
+        self.color_sources = self
+            .patch
+            .display
+            .as_ref()
+            .map(|d| (d.device_name.clone(), DisplaySources::read(&d.device_name)));
+    }
+
+    /// Remove the display's profiles, run the sRGB test, then put them back.
+    pub fn start_profile_comparison(&mut self) {
+        let Some(name) = self.patch.display.as_ref().map(|d| d.device_name.clone()) else { return };
+        match platform::remove_profiles(&name) {
+            Ok(saved) => self.profiles_to_restore = Some((name, saved)),
+            Err(e) => {
+                self.error = Some(format!("Could not remove the display's profiles: {e}"));
+                return;
+            }
+        }
+        let steps = accuracy::test_patches(TestSpace::Srgb8)
+            .into_iter()
+            .map(|p| (format!("no profile: {}", p.name), p.color))
+            .collect();
+        let mode = self.patch.display.as_ref().map(|d| d.mode);
+        // Windows takes a moment to reload the display's color pipeline.
+        self.start_run(RunKind::NoProfile, steps, Duration::from_secs(4), mode);
+    }
+
+    /// Put back profile associations this app removed.
+    fn restore_profiles(&mut self) {
+        if let Some((name, saved)) = self.profiles_to_restore.take()
+            && let Err(e) = platform::restore_profiles(&name, &saved)
+        {
+            self.error = Some(format!(
+                "Could not restore the color profiles of {name}: {e}. Re-add {} in Color Management.",
+                saved.profiles.join(", ")
+            ));
+        }
+        self.refresh_color_sources();
     }
 
     /// Switch ACM back on if this app switched it off.
@@ -436,6 +496,14 @@ impl App {
         if run.step < run.steps.len() {
             self.patch.color = run.steps[run.step].1;
             run.measure_after = Instant::now() + Duration::from_millis(800);
+            return;
+        }
+        if matches!(run.kind, RunKind::NoProfile) {
+            let native = self.last_check.as_ref().and_then(DisplayCheck::triangle);
+            let without = accuracy::evaluate(TestSpace::Srgb8, &run.results, native.as_ref());
+            self.check = None;
+            self.restore_profiles();
+            self.profile_comparison = self.last_srgb().cloned().map(|with| (with, without));
             return;
         }
         if let RunKind::Accuracy(spaces) = &run.kind {
@@ -572,8 +640,9 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
-        // Never leave the user's display with ACM switched off.
+        // Never leave the user's display with ACM switched off or without its profiles.
         self.restore_acm();
+        self.restore_profiles();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

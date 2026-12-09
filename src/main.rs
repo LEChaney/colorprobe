@@ -58,6 +58,10 @@ enum Command {
         /// Spaces to test: srgb, p3, adobe, rec2020, all or none.
         #[arg(long, default_value = "all", value_parser = display_test::parse_spaces)]
         spaces: std::vec::Vec<colorprobe::explain::accuracy::TestSpace>,
+        /// Also measure sRGB with the display's profile associations removed
+        /// (restored afterwards), to compare "no profile" with "current profile".
+        #[arg(long)]
+        profile_ab: bool,
     },
     /// Internal: the patch window process the GUI starts.
     #[command(hide = true)]
@@ -88,7 +92,12 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::PatchWindow => colorprobe::gui::patch_window::run(),
-        Command::TestDisplay { ccss, no_native, spaces } => display_test::run(ccss.as_deref(), !no_native, &spaces),
+        Command::TestDisplay {
+            ccss,
+            no_native,
+            spaces,
+            profile_ab,
+        } => display_test::run(ccss.as_deref(), !no_native, &spaces, profile_ab),
     }
 }
 
@@ -156,8 +165,54 @@ fn displays() {
         if let Some(s) = d.acm_supported {
             println!("  ACM:       {}", if s { "supported" } else { "not supported" });
         }
-        println!("  {}
-", d.mode.explanation());
+        println!("  {}", d.mode.explanation());
+        print_color_sources(&d.device_name);
+        println!();
+    }
+}
+
+/// What Windows knows about a display's colors: EDID and profiles.
+fn print_color_sources(device_name: &str) {
+    use colorprobe::explain::color_source::DisplaySources;
+    let sources = DisplaySources::read(device_name);
+    let fmt = |xy: colorprobe::color::xyz::Xy| format!("{:.4}, {:.4}", xy.x, xy.y);
+    if let Some(e) = &sources.edid {
+        println!(
+            "  EDID:      {}  R {}  G {}  B {}  W {}{}",
+            e.label(),
+            fmt(e.red),
+            fmt(e.green),
+            fmt(e.blue),
+            fmt(e.white),
+            if e.green_blue_swapped() { "  (green and blue swapped!)" } else { "" }
+        );
+    }
+    if let Some(s) = &sources.setup {
+        println!(
+            "  Profiles:  {} ({}), default: {}",
+            s.profiles.len(),
+            if s.per_user { "per user" } else { "system-wide" },
+            s.default_profile.as_deref().unwrap_or("none")
+        );
+    }
+    match &sources.profile {
+        Some((_, Ok(p))) => {
+            if let (Some([r, g, b]), Some(w)) = (p.primaries(), p.white) {
+                println!("  Profile:   R {}  G {}  B {}  W {}", fmt(r), fmt(g), fmt(b), fmt(w));
+            }
+            println!(
+                "             vcgt: {}, MHC2: {}",
+                if p.has_vcgt { "yes" } else { "no" },
+                p.mhc2.as_ref().map_or("no".to_owned(), |m| format!(
+                    "{:.2}-{:.0} cd/m2, identity matrix: {}",
+                    m.min_nits,
+                    m.max_nits,
+                    m.matrix_is_identity()
+                ))
+            );
+        }
+        Some((path, Err(e))) => println!("  Profile:   could not read {}: {e}", path.display()),
+        None => {}
     }
 }
 

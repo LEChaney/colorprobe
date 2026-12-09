@@ -237,6 +237,60 @@ const TOPICS: &[Topic] = &[
         ],
     },
     Topic {
+        id: "acm",
+        title: "How Windows Auto Color Management knows your display",
+        summary: "ACM converts colors to the panel's primaries; it learns them from a profile or the EDID.",
+        sections: &[
+            (
+                "What ACM does",
+                "With Auto Color Management (or HDR) on, Windows composes the whole desktop in \
+                 scRGB: linear light with sRGB's primaries and D65 white, with values allowed \
+                 below 0 and above 1 for colors outside sRGB. Apps that don't say what color \
+                 space they use are treated as sRGB. At the end, Windows converts the result \
+                 to the panel's own red, green and blue. For that last step it must know where \
+                 the panel's primaries are.",
+            ),
+            (
+                "Where the primaries come from",
+                "Microsoft's rule: the display's default color profile, if one is set; \
+                 otherwise the colorimetry in the EDID, the block of data every monitor sends \
+                 over HDMI or DisplayPort. The EDID holds the xy of red, green, blue and white \
+                 as 10-bit numbers, entered by the manufacturer for the model. It is not \
+                 measured on your unit, it can be copied from another model, and it is \
+                 sometimes plainly wrong (one of your monitors lists green and blue swapped). \
+                 Newer DisplayID data can carry more, but SDR monitors rarely do better.",
+            ),
+            (
+                "Profiles and MHC2",
+                "The officially supported way to describe a display to ACM is a profile with \
+                 an MHC2 tag (Microsoft Hardware Color v2): the display's luminance range, a \
+                 3×4 matrix and per-channel curves that the graphics hardware applies after \
+                 composition. Manufacturers can ship one for factory-calibrated displays, and \
+                 calibration software can make one. Classic ICC profiles from DisplayCAL and \
+                 similar tools have no MHC2 tag. Community testing reports that Windows then \
+                 uses only parts of them; the Display check's third section tests what \
+                 happens on your machine.",
+            ),
+            (
+                "White is not corrected",
+                "ACM sends sRGB white to the panel's full white. If the panel's native white \
+                 is greenish or blue, every color shifts with it; ACM only fixes the \
+                 primaries. Correcting white takes a calibration: the profile's vcgt curves \
+                 (the graphics card's gamma table) in plain SDR, or the MHC2 curves under ACM.",
+            ),
+            (
+                "Do you need a colorimeter?",
+                "Without one, ACM is only as good as the EDID or the manufacturer's profile. \
+                 On a panel whose EDID is close to reality, colors will be close; where it is \
+                 off by a few hundredths in xy, saturated colors visibly shift. Measuring the \
+                 panel and making an MHC2 profile is the only way to make ACM accurate for \
+                 your unit. Apps that use their own color management (photo editors, \
+                 browsers) read the profile through Windows' APIs, which report \"no \
+                 profile\" (sRGB) while advanced color is on, so they hand the job to ACM.",
+            ),
+        ],
+    },
+    Topic {
         id: "diagram",
         title: "Reading the chromaticity diagram",
         summary: "Horseshoe, triangles, and what distances mean.",

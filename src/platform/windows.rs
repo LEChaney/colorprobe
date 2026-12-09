@@ -200,3 +200,174 @@ fn sdr_white(adapter: LUID, id: u32) -> Option<f64> {
     // Documented as a multiplier of 80 nits, scaled by 1000.
     (p.SDRWhiteLevel > 0).then(|| f64::from(p.SDRWhiteLevel) / 1000.0 * 80.0)
 }
+
+// ----- EDID and color profiles -------------------------------------------------
+
+use windows::Win32::Foundation::{HLOCAL, LocalFree};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RegGetValueW};
+use windows::Win32::UI::ColorSystem::{
+    CPST_STANDARD_DISPLAY_COLOR_MODE, CPT_ICC, ColorProfileAddDisplayAssociation, ColorProfileGetDisplayDefault,
+    ColorProfileGetDisplayList, ColorProfileGetDisplayUserScope, ColorProfileRemoveDisplayAssociation,
+    WCS_PROFILE_MANAGEMENT_SCOPE, WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER,
+};
+use windows::core::{HSTRING, PWSTR};
+
+use super::ProfileSetup;
+
+/// The active path whose source has this GDI name.
+fn path_named(device_name: &str) -> Option<DISPLAYCONFIG_PATH_INFO> {
+    active_paths().into_iter().find(|p| {
+        source_name(p.sourceInfo.adapterId, p.sourceInfo.id).is_some_and(|n| n.eq_ignore_ascii_case(device_name))
+    })
+}
+
+/// Read the EDID Windows cached in the registry for this monitor.
+///
+/// The target's device path looks like `\?\DISPLAY#LDN2416#4&f5932d0&0&UID4165#{guid}`;
+/// its middle parts name the key under `HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY`.
+pub fn edid(device_name: &str) -> Option<Vec<u8>> {
+    let path = path_named(device_name)?;
+    let target: DISPLAYCONFIG_TARGET_DEVICE_NAME =
+        unsafe { query(DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, path.targetInfo.adapterId, path.targetInfo.id) }?;
+    let device_path = wide_to_string(&target.monitorDevicePath);
+    let parts: Vec<&str> = device_path.split('#').collect();
+    let (model, instance) = (parts.get(1)?, parts.get(2)?);
+    let key = HSTRING::from(format!(r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{model}\{instance}\Device Parameters"));
+    let mut buf = vec![0u8; 1024];
+    let mut size = buf.len() as u32;
+    // SAFETY: `buf` is valid for `size` bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            &HSTRING::from("EDID"),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    (status == ERROR_SUCCESS).then(|| {
+        buf.truncate(size as usize);
+        buf
+    })
+}
+
+/// Take ownership of a string Windows allocated with LocalAlloc.
+fn take_pwstr(p: PWSTR) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: Windows returned a valid NUL-terminated string.
+    let s = unsafe { p.to_string() }.ok();
+    // SAFETY: the API documents LocalFree as the way to release it.
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(p.0.cast())));
+    }
+    s
+}
+
+fn scope_of(path: &DISPLAYCONFIG_PATH_INFO) -> WCS_PROFILE_MANAGEMENT_SCOPE {
+    // SAFETY: plain query with valid IDs.
+    unsafe { ColorProfileGetDisplayUserScope(path.targetInfo.adapterId, path.sourceInfo.id) }
+        .unwrap_or(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER)
+}
+
+pub fn profile_setup(device_name: &str) -> Option<ProfileSetup> {
+    let path = path_named(device_name)?;
+    let scope = scope_of(&path);
+    let (adapter, source) = (path.targetInfo.adapterId, path.sourceInfo.id);
+
+    let mut list: *mut PWSTR = std::ptr::null_mut();
+    let mut count = 0u32;
+    // SAFETY: out-pointers are valid; the list is freed below.
+    let mut profiles = Vec::new();
+    let r = unsafe { ColorProfileGetDisplayList(scope, adapter, source, &mut list, &mut count) };
+    if r.is_ok() && !list.is_null() {
+        for i in 0..count as usize {
+            // SAFETY: Windows returned `count` entries.
+            let p = unsafe { *list.add(i) };
+            if !p.is_null()
+                && let Ok(s) = unsafe { p.to_string() }
+            {
+                profiles.push(s);
+            }
+        }
+        // SAFETY: the whole list is one LocalAlloc block.
+        unsafe {
+            let _ = LocalFree(Some(HLOCAL(list.cast())));
+        }
+    }
+    // SAFETY: out-pointer handled by take_pwstr.
+    let default_profile = unsafe {
+        ColorProfileGetDisplayDefault(scope, adapter, source, CPT_ICC, CPST_STANDARD_DISPLAY_COLOR_MODE)
+    }
+    .ok()
+    .and_then(take_pwstr)
+    .filter(|s| !s.is_empty());
+
+    Some(ProfileSetup {
+        per_user: scope == WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER,
+        profiles,
+        default_profile,
+    })
+}
+
+/// Remove associations until Windows reports no default profile.
+///
+/// Under advanced color, Windows hides the association list from
+/// `ColorProfileGetDisplayList`, but still reports the default. Removing the
+/// default promotes the next one, so repeat until none is left; the order
+/// removed is the order to restore.
+pub fn remove_profiles(device_name: &str) -> Result<ProfileSetup, String> {
+    let before = profile_setup(device_name).ok_or_else(|| format!("no active display named {device_name}"))?;
+    let path = path_named(device_name).ok_or("display disappeared")?;
+    let scope = scope_of(&path);
+    let remove = |name: &str| {
+        // SAFETY: plain call with valid arguments.
+        unsafe {
+            ColorProfileRemoveDisplayAssociation(scope, &HSTRING::from(name), path.targetInfo.adapterId, path.sourceInfo.id, false)
+        }
+        .map_err(|e| format!("could not remove {name}: {e}"))
+    };
+    let mut removed: Vec<String> = Vec::new();
+    for _ in 0..64 {
+        let Some(current) = profile_setup(device_name).and_then(|s| s.default_profile) else { break };
+        if removed.contains(&current) {
+            break; // Windows keeps reporting it; don't loop forever
+        }
+        remove(&current)?;
+        removed.push(current);
+    }
+    let rest: Vec<String> = before.profiles.iter().filter(|n| !removed.contains(n)).cloned().collect();
+    for name in rest {
+        remove(&name)?;
+        removed.push(name);
+    }
+    Ok(ProfileSetup {
+        per_user: before.per_user,
+        default_profile: removed.first().cloned(),
+        profiles: removed,
+    })
+}
+
+/// Re-add what [`remove_profiles`] removed: the others first (in reverse
+/// removal order), then the original default as default.
+pub fn restore_profiles(device_name: &str, setup: &ProfileSetup) -> Result<(), String> {
+    let path = path_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?;
+    let scope = scope_of(&path);
+    let add = |name: &str, default: bool| {
+        // SAFETY: plain call with valid arguments.
+        unsafe {
+            ColorProfileAddDisplayAssociation(scope, &HSTRING::from(name), path.targetInfo.adapterId, path.sourceInfo.id, default, false)
+        }
+        .map_err(|e| format!("could not restore {name}: {e}"))
+    };
+    for name in setup.profiles.iter().rev().filter(|n| Some(*n) != setup.default_profile.as_ref()) {
+        add(name, false)?;
+    }
+    if let Some(d) = &setup.default_profile {
+        add(d, true)?;
+    }
+    Ok(())
+}

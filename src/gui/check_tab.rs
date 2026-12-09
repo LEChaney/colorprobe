@@ -9,7 +9,8 @@
 use egui::{Color32, RichText, Ui};
 
 use crate::color::ccss_match;
-use crate::color::xyz::Xyz;
+use crate::color::xyz::{Xy, Xyz};
+use crate::explain::color_source::{self, DisplaySources};
 use crate::explain::accuracy::{self, PatchResult, SpaceResult, TestSpace};
 use crate::explain::display_check;
 
@@ -40,6 +41,129 @@ fn contents(app: &mut App, ui: &mut Ui) {
     ui.add_space(8.0);
     ui.separator();
     accuracy_section(app, ui);
+
+    ui.add_space(8.0);
+    ui.separator();
+    sources_section(app, ui);
+}
+
+// ----- 3. where Windows gets the display's colors ----------------------------
+
+fn sources_section(app: &mut App, ui: &mut Ui) {
+    ui.heading("3. Where Windows gets this display's colors");
+    ui.label(
+        "To convert colors for a panel, Auto Color Management needs the panel's primaries and \
+         white. Windows uses the display's default color profile if one is set, and otherwise \
+         the EDID: the description the monitor sends over the cable, typed in by its maker. \
+         Neither is a measurement of your unit unless you made the profile.",
+    );
+
+    let device = app.patch.display.as_ref().map(|d| d.device_name.clone());
+    let Some(device) = device else {
+        ui.label("Open the patch window on the display to look at.");
+        return;
+    };
+    if app.color_sources.as_ref().is_none_or(|(d, _)| *d != device) {
+        app.refresh_color_sources();
+    }
+    let Some((_, sources)) = app.color_sources.clone() else { return };
+
+    let actual = app.last_check.as_ref().and_then(color_source::measured);
+    sources_table(&sources, actual.as_ref(), ui);
+    if ui.small_button("Read again").clicked() {
+        app.refresh_color_sources();
+    }
+
+    let hypotheses = match (&actual, app.last_srgb()) {
+        (Some(a), Some(r)) => color_source::test_hypotheses(&color_source::candidates(&sources, a), a, r),
+        _ => Vec::new(),
+    };
+    insight_list(ui, &color_source::summarize(&sources, actual.as_ref(), &hypotheses));
+    if actual.is_none() || app.last_srgb().is_none() {
+        ui.small("Run the native gamut check and the sRGB accuracy test to see which description Windows used.");
+    }
+
+    ui.add_space(6.0);
+    ui.strong("No profile vs current profile");
+    ui.label(
+        "Measures the sRGB test again with this display's profile associations removed, so \
+         Windows falls back to the EDID, then puts them back exactly as they were (also if \
+         cancelled or the app closes). The profile files are not touched. Needs a finished \
+         sRGB accuracy test to compare with.",
+    );
+    let has_profile = sources.setup.as_ref().is_some_and(|s| s.default_profile.is_some() || !s.profiles.is_empty());
+    let enabled = can_start(app) && app.last_srgb().is_some() && has_profile;
+    if ui
+        .add_enabled(enabled, egui::Button::new("Compare without the profile"))
+        .on_disabled_hover_text(if has_profile {
+            "Run the sRGB accuracy test first (with the patch window and instrument ready)."
+        } else {
+            "This display has no profile to remove."
+        })
+        .clicked()
+    {
+        app.start_profile_comparison();
+    }
+    if let Some((with, without)) = &app.profile_comparison {
+        profile_comparison(with, without, ui);
+        if let Some(a) = &actual {
+            let h = color_source::test_hypotheses(&color_source::candidates(&sources, a), a, without);
+            if let Some(best) = h.first() {
+                ui.label(format!(
+                    "Without the profile the colors fit best: {} (Δu′v′ {:.4}).",
+                    best.label, best.mean_error
+                ));
+            }
+        }
+    }
+}
+
+fn sources_table(sources: &DisplaySources, actual: Option<&color_source::Description>, ui: &mut Ui) {
+    let fmt = |xy: Xy| format!("{:.4}, {:.4}", xy.x, xy.y);
+    egui::Grid::new("sources").striped(true).show(ui, |ui| {
+        for h in ["Source", "Red", "Green", "Blue", "White"] {
+            ui.strong(h);
+        }
+        ui.end_row();
+        for d in sources.descriptions().iter().chain(actual) {
+            ui.label(&d.label);
+            for xy in [d.space.red, d.space.green, d.space.blue, d.space.white] {
+                ui.monospace(fmt(xy));
+            }
+            ui.end_row();
+        }
+    });
+    if let Some(s) = &sources.setup {
+        ui.small(format!(
+            "Profiles: default {} ({} associations{}).",
+            s.default_profile.as_deref().unwrap_or("none"),
+            if s.profiles.is_empty() { "list hidden while advanced color is on".to_owned() } else { s.profiles.len().to_string() },
+            if s.per_user { ", per user" } else { ", system-wide" },
+        ));
+    }
+}
+
+fn profile_comparison(with: &SpaceResult, without: &SpaceResult, ui: &mut Ui) {
+    let (a, b) = (accuracy::averages(with), accuracy::averages(without));
+    ui.label(format!(
+        "Average ΔE₀₀: with the profile {:.2} (white-adapted {:.2}); without {:.2} (white-adapted {:.2}).",
+        a.0, a.1, b.0, b.1
+    ));
+    egui::Grid::new("profile_ab").striped(true).show(ui, |ui| {
+        for h in ["Patch", "Target xy", "With profile", "ΔE₀₀", "Without", "ΔE₀₀"] {
+            ui.strong(h);
+        }
+        ui.end_row();
+        for (p, q) in with.patches.iter().zip(&without.patches) {
+            ui.label(p.patch.name);
+            ui.monospace(fmt_xy(p.target_xy));
+            ui.monospace(fmt_xy(p.measured_xy));
+            ui.label(RichText::new(format!("{:.2}", p.delta_e)).color(de_color(p.delta_e)));
+            ui.monospace(fmt_xy(q.measured_xy));
+            ui.label(RichText::new(format!("{:.2}", q.delta_e)).color(de_color(q.delta_e)));
+            ui.end_row();
+        }
+    });
 }
 
 /// Where the patch window is, how Windows treats that display, and controls.

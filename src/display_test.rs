@@ -10,9 +10,11 @@ use anyhow::{Context as _, Result, bail};
 
 use colorprobe::color::patch_color::PatchColor;
 use colorprobe::color::{ccss, ccss_match};
-use colorprobe::color::xyz::Xyz;
+use colorprobe::color::gamut::Triangle;
+use colorprobe::color::xyz::{Xy, Xyz};
 use colorprobe::device::measure::MeasureSettings;
-use colorprobe::explain::accuracy::{self, TestSpace};
+use colorprobe::explain::accuracy::{self, SpaceResult, TestSpace};
+use colorprobe::explain::color_source::{self, DisplaySources};
 use colorprobe::explain::display_check::{self, DisplayCheck, NATIVE_STEPS};
 use colorprobe::explain::reading::{Context, Insight};
 use colorprobe::gui::patch::{PatchProcess, swap_color_for};
@@ -49,7 +51,7 @@ fn print_insights(insights: &[Insight]) {
     }
 }
 
-pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace]) -> Result<()> {
+pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: bool) -> Result<()> {
     let mut session = Session::connect(UnlockPolicy::UserKeysOnly)?;
     if let Some(path) = ccss {
         session.use_ccss(path).with_context(|| format!("loading {}", path.display()))?;
@@ -106,34 +108,125 @@ pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace]) -> Result<()
     }
 
     let tri = check.as_ref().and_then(DisplayCheck::triangle);
+    let mut srgb_result = None;
     for &space in spaces {
-        eprintln!("{} accuracy:", space.name());
-        let results = accuracy::test_patches(space)
-            .iter()
-            .map(|p| runner.show_and_measure(p.name, p.color))
-            .collect::<Result<Vec<_>>>()?;
-        let r = accuracy::evaluate(space, &results, tri.as_ref());
-        println!("== {} ==", space.name());
-        println!("  {:<12} {:>15} {:>15} {:>16} {:>7} {:>8}", "patch", "target xy", "measured xy", "Y % (target)", "ΔE00", "adapted");
-        for p in &r.patches {
-            let fmt = |xy: Option<colorprobe::color::xyz::Xy>| xy.map_or("—".into(), |xy| format!("{:.4},{:.4}", xy.x, xy.y));
-            println!(
-                "  {:<12} {:>15} {:>15} {:>7.1} ({:>5.1}) {:>7.2} {:>8.2}{}",
-                p.patch.name,
-                fmt(p.target_xy),
-                fmt(p.measured_xy),
-                p.measured_y * 100.0,
-                p.target_y * 100.0,
-                p.delta_e,
-                p.delta_e_adapted,
-                if p.reproducible { "" } else { "  beyond panel" }
-            );
+        let r = measure_space(&mut runner, space, tri.as_ref())?;
+        print_space(&r);
+        if space == TestSpace::Srgb8 {
+            srgb_result = Some(r);
         }
-        print_insights(&accuracy::summarize(&r));
+    }
+
+    // Where does Windows get this display's colors from?
+    let device = runner.display.as_ref().map(|d| d.device_name.clone());
+    if let (Some(device), Some(check)) = (&device, &check) {
+        let sources = DisplaySources::read(device);
+        let actual = color_source::measured(check);
+        if profile_ab {
+            if srgb_result.is_none() {
+                srgb_result = Some(measure_space(&mut runner, TestSpace::Srgb8, tri.as_ref())?);
+            }
+            eprintln!("Removing the display's profile associations for the comparison...");
+            let saved = platform::remove_profiles(device).map_err(anyhow::Error::msg)?;
+            std::thread::sleep(Duration::from_secs(3));
+            let without = measure_space(&mut runner, TestSpace::Srgb8, tri.as_ref());
+            let restored = platform::restore_profiles(device, &saved);
+            println!("Profiles removed and restored: {:?} (default {:?})", saved.profiles, saved.default_profile);
+            restored.map_err(anyhow::Error::msg)?;
+            let without = without?;
+            let with = srgb_result.as_ref().expect("measured above");
+            print_profile_comparison(with, &without);
+            if let Some(a) = &actual {
+                println!("== Which description explains the no-profile run? ==");
+                for h in color_source::test_hypotheses(&color_source::candidates(&sources, a), a, &without) {
+                    println!("  Δu′v′ {:.4}  {}", h.mean_error, h.label);
+                }
+                println!();
+            }
+        }
+        let hypotheses = match (&actual, &srgb_result) {
+            (Some(a), Some(r)) => color_source::test_hypotheses(&color_source::candidates(&sources, a), a, r),
+            _ => Vec::new(),
+        };
+        if !hypotheses.is_empty() {
+            println!("== sRGB colors: measured vs predicted from each description ==");
+            print!("  {:<12} {:>15}", "patch", "measured");
+            for (i, h) in hypotheses.iter().enumerate() {
+                print!(" {:>15}", format!("[{}] Δ{:.4}", i + 1, h.mean_error));
+            }
+            println!();
+            for (row, (name, _, measured)) in hypotheses[0].patches.iter().enumerate() {
+                print!("  {name:<12} {:>15}", fmt_xy(Some(*measured)));
+                for h in &hypotheses {
+                    print!(" {:>15}", fmt_xy(h.patches.get(row).map(|p| p.1)));
+                }
+                println!();
+            }
+            for (i, h) in hypotheses.iter().enumerate() {
+                println!("  [{}] {}", i + 1, h.label);
+            }
+            println!();
+        }
+        println!("== Where Windows gets this display's colors ==");
+        print_insights(&color_source::summarize(&sources, actual.as_ref(), &hypotheses));
         println!();
     }
     runner.window.send(&Command::Quit);
     Ok(())
+}
+
+/// Show one space's test patches and score them.
+fn measure_space(runner: &mut Runner, space: TestSpace, native: Option<&Triangle>) -> Result<SpaceResult> {
+    eprintln!("{} accuracy:", space.name());
+    let results = accuracy::test_patches(space)
+        .iter()
+        .map(|p| runner.show_and_measure(p.name, p.color))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(accuracy::evaluate(space, &results, native))
+}
+
+fn fmt_xy(xy: Option<Xy>) -> String {
+    xy.map_or("—".into(), |xy| format!("{:.4},{:.4}", xy.x, xy.y))
+}
+
+fn print_space(r: &SpaceResult) {
+    println!("== {} ==", r.space.name());
+    println!("  {:<12} {:>15} {:>15} {:>16} {:>7} {:>8}", "patch", "target xy", "measured xy", "Y % (target)", "ΔE00", "adapted");
+    for p in &r.patches {
+        println!(
+            "  {:<12} {:>15} {:>15} {:>7.1} ({:>5.1}) {:>7.2} {:>8.2}{}",
+            p.patch.name,
+            fmt_xy(p.target_xy),
+            fmt_xy(p.measured_xy),
+            p.measured_y * 100.0,
+            p.target_y * 100.0,
+            p.delta_e,
+            p.delta_e_adapted,
+            if p.reproducible { "" } else { "  beyond panel" }
+        );
+    }
+    print_insights(&accuracy::summarize(r));
+    println!();
+}
+
+/// sRGB patches with the current profile vs with no profile.
+fn print_profile_comparison(with: &SpaceResult, without: &SpaceResult) {
+    println!("== sRGB with the current profile vs with no profile ==");
+    println!("  {:<12} {:>15} {:>15} {:>7} {:>15} {:>7}", "patch", "target xy", "profile xy", "ΔE00", "no profile xy", "ΔE00");
+    for (a, b) in with.patches.iter().zip(&without.patches) {
+        println!(
+            "  {:<12} {:>15} {:>15} {:>7.2} {:>15} {:>7.2}",
+            a.patch.name,
+            fmt_xy(a.target_xy),
+            fmt_xy(a.measured_xy),
+            a.delta_e,
+            fmt_xy(b.measured_xy),
+            b.delta_e
+        );
+    }
+    let (wa, wb) = (accuracy::averages(with), accuracy::averages(without));
+    println!("  average ΔE00: profile {:.2} (white-adapted {:.2}), no profile {:.2} (white-adapted {:.2})", wa.0, wa.1, wb.0, wb.1);
+    println!();
 }
 
 /// Parse "srgb,p3,adobe,rec2020" (or "all").

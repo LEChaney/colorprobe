@@ -37,6 +37,12 @@ Display Pro HL on Windows 11.
   each of the panel's primaries splits across the three sensors, compared with
   how each file's spectra would split. The Sensor tab plots the spectra inside
   any CCSS file.
+* **See where Windows gets each display's colors.** The Display check's third
+  section reads the display's EDID and default profile (primaries, vcgt,
+  MHC2), compares them with the measured primaries, and predicts the sRGB test
+  under each description to show which one Windows used. **Compare without
+  the profile** reruns the sRGB test with the display's profile associations
+  removed, then restores them.
 * **Check color space accuracy.** The Display check's second test shows 15
   colors (white, grays, primaries, secondaries, muted colors) from each of
   sRGB, Display P3, Adobe RGB and Rec.2020, and scores each one with CIEDE2000
@@ -92,8 +98,8 @@ colorprobe info                 identity, firmware, sensor peaks
 colorprobe unlock               unlock once via ArgyllCMS
 colorprobe measure [--ccss FILE] [--rgb 255,0,0] [--count N] [--ms 200]
 colorprobe explain [TOPIC]      read an explanation in the terminal
-colorprobe displays             each display's Windows color mode (SDR / ACM / HDR)
-colorprobe test-display [--ccss FILE] [--spaces srgb,p3,adobe,rec2020|all|none] [--no-native]
+colorprobe displays             each display's color mode, EDID primaries and default profile
+colorprobe test-display [--ccss FILE] [--spaces srgb,p3,adobe,rec2020|all|none] [--no-native] [--profile-ab]
                                 native gamut + color space accuracy, patch window fullscreen
 ```
 

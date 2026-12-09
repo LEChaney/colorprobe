@@ -113,7 +113,7 @@ impl DxgiSource {
             DxgiSource::Mhc2Profile(p) => format!("matches the MHC2 profile {}", name(p)),
             DxgiSource::ProfileMatrix(p) => format!("matches the primaries of profile {}", name(p)),
             DxgiSource::ProfileTableD50(p) => {
-                format!("matches the table corners of profile {}, still D50-adapted", name(p))
+                format!("matches the table corners of profile {}, still D50-adapted: Windows is using the wrong primaries", name(p))
             }
         }
     }
@@ -401,6 +401,10 @@ pub fn summarize(sources: &DisplaySources, actual: Option<&Description>, hypothe
         out.push(Insight::new("What Windows says it is using", report + &source, tone));
     }
 
+    if let Some(warning) = d50_warning(sources, hypotheses) {
+        out.push(warning);
+    }
+
     if let [best, rest @ ..] = hypotheses
         && let Some(second) = rest.first()
     {
@@ -429,6 +433,83 @@ pub fn summarize(sources: &DisplaySources, actual: Option<&Description>, hypothe
         ));
     }
     out
+}
+
+/// Colors that show the D50 mistake: the primaries, the secondaries, and
+/// the blue-violets where it is largest (8-bit sRGB).
+const D50_PROBES: [(&str, [u8; 3]); 8] = [
+    ("red", [255, 0, 0]),
+    ("green", [0, 255, 0]),
+    ("blue", [0, 0, 255]),
+    ("cyan", [0, 255, 255]),
+    ("magenta", [255, 0, 255]),
+    ("yellow", [255, 255, 0]),
+    ("blue-violet 51,0,255", [51, 0, 255]),
+    ("deep violet 34,0,204", [34, 0, 204]),
+];
+
+/// When Windows took a LUT profile's primaries without undoing the D50
+/// adaptation, say so plainly: how far off its primaries are, how far that
+/// moves colors, and whether the measurements confirm Windows converts with
+/// them.
+fn d50_warning(sources: &DisplaySources, hypotheses: &[Hypothesis]) -> Option<Insight> {
+    let Some(DxgiSource::ProfileTableD50(_)) = &sources.dxgi_match else { return None };
+    let d = sources.dxgi.as_ref()?;
+    let Some((_, Ok(profile))) = &sources.profile else { return None };
+    let ([r, g, b], white) = (profile.primaries()?, profile.white?);
+    let gap = |a: Xy, b: Xy| a.to_uv().distance(b.to_uv());
+    let shifts = [("red", gap(d.red, r)), ("green", gap(d.green, g)), ("blue", gap(d.blue, b))];
+
+    // Where sRGB colors land when Windows converts with its numbers instead
+    // of the real ones, on a panel that really has the profile's primaries.
+    let real = space_from(r, g, b, white);
+    let windows = space_from(d.red, d.green, d.blue, d.white);
+    let srgb = RgbSpace::srgb();
+    let effects: Vec<(&str, f64)> = D50_PROBES
+        .iter()
+        .filter_map(|(name, rgb)| {
+            let linear = rgb.map(|v| srgb.transfer.decode(f64::from(v) / 255.0));
+            let target = Xyz::from_array(srgb.rgb_to_xyz().apply(linear));
+            let right = predict(&white_relative(&real), &real, target)?;
+            let wrong = predict(&white_relative(&windows), &real, target)?;
+            Some((*name, gap(right, wrong)))
+        })
+        .collect();
+    let worst = effects.iter().cloned().fold(("", 0.0), |a, b| if b.1 > a.1 { b } else { a });
+
+    let fit = |prefix: &str| hypotheses.iter().find(|h| h.label.starts_with(prefix)).map(|h| h.mean_error);
+    let evidence = match (fit("Windows' report"), fit("Profile")) {
+        (Some(w), Some(p)) if w < p => format!(
+            " Your measured sRGB colors confirm it: they fit Windows' numbers (Δu′v′ {w:.4}) \
+             better than the profile's real primaries (Δu′v′ {p:.4}), so ACM really converts \
+             with the wrong primaries, it doesn't only report them."
+        ),
+        (Some(w), Some(p)) => format!(
+            " This time the measured sRGB colors fit the profile's real primaries (Δu′v′ {p:.4}) \
+             at least as well as Windows' numbers (Δu′v′ {w:.4}). If ACM was just switched on or \
+             the profile just changed, Windows may still be using older numbers; switch ACM off \
+             and on and run the check again."
+        ),
+        _ => " Run the sRGB test to see whether your measurements confirm it.".to_owned(),
+    };
+
+    Some(Insight::new(
+        "Windows is using the wrong primaries for this display",
+        format!(
+            "The default profile is a LUT profile. Windows took its primaries from the profile's \
+             table without undoing the D50 adaptation every ICC profile applies, so they are off \
+             from the profile's real primaries by Δu′v′ {} (about 0.004 is a just-visible shift). \
+             Converting with these numbers moves sRGB colors by up to Δu′v′ {:.4} ({}), mostly \
+             in blues and violets.{evidence}\n\nThis is Windows' mistake, not your \
+             calibration's. Profiles Windows reads correctly: one with an MHC2 tag, or possibly \
+             a matrix (curves + matrix) profile; this check shows which numbers Windows took. \
+             See the ACM topic, \"The D50 oddity\".",
+            shifts.iter().map(|(n, s)| format!("{s:.4} for {n}")).collect::<Vec<_>>().join(", "),
+            worst.1,
+            worst.0,
+        ),
+        Tone::Warning,
+    ))
 }
 
 /// What changing the profile did, from the sRGB test before and after.
@@ -464,6 +545,49 @@ pub fn profile_effect(with: &SpaceResult, without: &SpaceResult) -> Insight {
 mod tests {
     use super::*;
     use crate::color::temperature::D65;
+
+    #[test]
+    fn warns_when_windows_uses_d50_table_corners() {
+        let xy = Xy::new;
+        let profile = IccProfile {
+            description: None,
+            red: Some(xy(0.6851, 0.3088)),
+            green: Some(xy(0.2032, 0.7131)),
+            blue: Some(xy(0.1499, 0.0510)),
+            white: Some(xy(0.3130, 0.3302)),
+            luminance: Some(121.0),
+            has_vcgt: true,
+            mhc2: None,
+            table_corners: Some([xy(0.6878, 0.3094), xy(0.2239, 0.7047), xy(0.1554, 0.0543)]),
+            tags: Vec::new(),
+        };
+        let path = PathBuf::from("display.icm");
+        let sources = DisplaySources {
+            edid: None,
+            setup: None,
+            profile: Some((path.clone(), Ok(profile))),
+            dxgi: Some(DxgiColorimetry {
+                red: xy(0.6878, 0.3094),
+                green: xy(0.2239, 0.7047),
+                blue: xy(0.1554, 0.0543),
+                white: xy(0.3130, 0.3302),
+                min_nits: 0.0,
+                max_nits: 121.0,
+                max_full_frame_nits: 121.0,
+                bits_per_color: 8,
+                color_space: 0,
+            }),
+            dxgi_match: Some(DxgiSource::ProfileTableD50(path)),
+        };
+        let hypotheses = [
+            Hypothesis { label: "Windows' report to apps (DXGI)".into(), mean_error: 0.005, patches: Vec::new() },
+            Hypothesis { label: "Profile \"display\"".into(), mean_error: 0.009, patches: Vec::new() },
+        ];
+        let w = d50_warning(&sources, &hypotheses).expect("a warning");
+        assert_eq!(w.tone, Tone::Warning);
+        assert!(w.text.contains("really converts"), "{}", w.text);
+        assert!(w.text.contains("blue-violet") || w.text.contains("violet") || w.text.contains("blue"));
+    }
 
     #[test]
     fn correct_description_reproduces_the_target() {

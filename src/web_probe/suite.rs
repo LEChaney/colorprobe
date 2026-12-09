@@ -255,6 +255,35 @@ fn images_report(readings: &[Xyz]) -> String {
     s
 }
 
+/// Every reading as a table: suite, patch size, patch, XYZ. Saved with the
+/// reports so a run can be re-analysed later.
+pub fn raw_readings(rows: &[(Suite, f64, String, Xyz)]) -> String {
+    let mut s = String::from("== Raw readings ==\n  suite\tarea\tpatch\tX\tY\tZ\n");
+    for (suite, area, label, xyz) in rows {
+        let _ = writeln!(s, "  {:?}\t{area:.3}\t{label}\t{:.5}\t{:.5}\t{:.5}", suite, xyz.x, xyz.y, xyz.z);
+    }
+    s
+}
+
+/// A UTC date and time for file names, e.g. "2026-12-09 0812".
+pub fn file_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (days, rest) = (secs / 86400, secs % 86400);
+    // Days since 1970 to a civil date (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {:02}{:02}", rest / 3600, rest / 60 % 60)
+}
+
 /// How a patch's reading changes between a small patch and the full
 /// screen. Large bright areas make many screens (OLED especially) dim.
 pub fn size_comparison(suite: Suite, small_area: f64, small: &[Xyz], full: &[Xyz]) -> String {

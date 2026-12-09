@@ -238,12 +238,27 @@ fn results(app: &mut App, ui: &mut Ui) {
         ui.label("Results appear here after a run.");
         return;
     }
+    if ui.button("Copy all").on_hover_text("Copy every report as text").clicked() {
+        ui.ctx().copy_text(app.web.reports.join("\n"));
+    }
     egui::ScrollArea::both().show(ui, |ui| {
         for r in &app.web.reports {
             ui.monospace(r);
             ui.add_space(8.0);
         }
     });
+}
+
+/// Write a run's results to `web-probe-results/<time> <device>.txt` in the
+/// current folder.
+pub fn save_results(text: &str, client: Option<&crate::web_probe::ClientInfo>) -> std::io::Result<std::path::PathBuf> {
+    let dir = std::env::current_dir()?.join("web-probe-results");
+    std::fs::create_dir_all(&dir)?;
+    let device = short_agent(client.and_then(|c| c.field("userAgent")).as_deref())
+        .replace(|c: char| !c.is_ascii_alphanumeric() && c != ' ', "");
+    let path = dir.join(format!("{} {device}.txt", suite::file_stamp()));
+    std::fs::write(&path, text)?;
+    Ok(path)
 }
 
 fn size_label(area: f64) -> String {

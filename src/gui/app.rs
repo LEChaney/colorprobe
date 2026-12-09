@@ -577,6 +577,27 @@ impl App {
             return;
         }
         let reports = run.reports();
+        let client = server.client().0;
+        let rows: Vec<_> = run
+            .patches
+            .iter()
+            .zip(&run.results)
+            .map(|((i, area, p), xyz)| (run.suites[*i], *area, p.label(), *xyz))
+            .collect();
+        let mut text = String::new();
+        if let Some(c) = &client {
+            text.push_str(&crate::web_probe::suite::client_report(c));
+            text.push('\n');
+        }
+        for r in &reports {
+            text.push_str(r);
+            text.push('\n');
+        }
+        text.push_str(&crate::web_probe::suite::raw_readings(&rows));
+        match super::web_tab::save_results(&text, client.as_ref()) {
+            Ok(path) => self.info = Some(format!("Web probe results saved to {}", path.display())),
+            Err(e) => self.error = Some(format!("Could not save the web probe results: {e}")),
+        }
         self.web.reports.extend(reports);
         self.web.run = None;
         server.set(&WebPatch::Css("#000".into()), 1.0);

@@ -7,7 +7,8 @@
 
 use egui::{Color32, Pos2, Rect};
 
-use crate::color::adaptation::{Coordinates, Method};
+use crate::color::adaptation::{CIE_RGB, Coordinates, Method};
+use crate::color::matrix::Mat3;
 use crate::color::observer::Observer;
 use crate::color::rgb_space::RgbSpace;
 use crate::color::temperature::{D50, D65};
@@ -35,11 +36,36 @@ pub struct SceneOptions {
     /// 0 = plain XYZ, 1 = fully in `coordinates`.
     pub morph: f64,
     pub show_locus: bool,
-    /// RGB spaces whose gamut solids to draw, with an edge color.
-    pub gamuts: Vec<(RgbSpace, Color32)>,
+    /// Gamut solids to draw.
+    pub gamuts: Vec<Gamut>,
     pub method: Method,
     /// 0 = as measured under D65, 1 = fully adapted to D50.
     pub adapt: f64,
+}
+
+/// An RGB cube to draw: where its corners land in XYZ, and how to color it.
+pub struct Gamut {
+    pub rgb_to_xyz: Mat3,
+    pub color: Color32,
+    /// Draw each edge in the colors it runs through, instead of `color`.
+    pub own_colors: bool,
+}
+
+impl Gamut {
+    pub fn of(space: &RgbSpace, color: Color32) -> Gamut {
+        Gamut { rgb_to_xyz: space.rgb_to_xyz(), color, own_colors: false }
+    }
+
+    /// The primaries of the 1931 experiments: 700, 546.1 and 435.8 nm,
+    /// scaled so equal amounts give equal-energy white at Y = 1.
+    pub fn cie_rgb(color: Color32) -> Gamut {
+        Gamut { rgb_to_xyz: CIE_RGB.inverse().expect("invertible"), color, own_colors: false }
+    }
+
+    /// X, Y and Z themselves as primaries: one unit of each.
+    pub fn xyz(color: Color32) -> Gamut {
+        Gamut { rgb_to_xyz: Mat3::IDENTITY, color, own_colors: false }
+    }
 }
 
 pub struct Scene {
@@ -63,9 +89,8 @@ fn lerp3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
 
 /// The 12 edges of an RGB cube, each split into steps so curved mappings
 /// (xyY) bend smoothly.
-fn cube_edges(space: &RgbSpace) -> Vec<Vec<[f64; 3]>> {
+fn cube_edges(to_xyz: &Mat3) -> Vec<Vec<[f64; 3]>> {
     let corners = |i: usize| [(i >> 2 & 1) as f64, (i >> 1 & 1) as f64, (i & 1) as f64];
-    let to_xyz = space.rgb_to_xyz();
     let mut edges = Vec::new();
     for a in 0..8 {
         for bit in [1, 2, 4] {
@@ -123,17 +148,18 @@ pub fn build(options: &SceneOptions, observer: &Observer) -> Scene {
         lines.push(Line { points: purple, color: Color32::from_rgb(170, 60, 200), width: 1.5 });
     }
 
-    for (space, color) in &options.gamuts {
+    for gamut in &options.gamuts {
+        let color = &gamut.color;
         // While adapting, keep a faint copy where the gamut started.
         if adapting {
-            for edge in cube_edges(space) {
+            for edge in cube_edges(&gamut.rgb_to_xyz) {
                 lines.push(Line { points: edge, color: color.gamma_multiply(0.25), width: 1.0 });
             }
         }
-        // sRGB's edges in their own colors (black to red, red to yellow,
-        // ...); other gamuts in one tint each so they can be told apart.
-        let own_colors = space.name == "sRGB";
-        for edge in cube_edges(space) {
+        // Edges in their own colors (black to red, red to yellow, ...), or
+        // in one tint so several gamuts can be told apart.
+        let own_colors = gamut.own_colors;
+        for edge in cube_edges(&gamut.rgb_to_xyz) {
             for pair in edge.windows(2) {
                 let c = if own_colors { swatch(pair[1]) } else { *color };
                 lines.push(Line { points: vec![adapt(pair[0]), adapt(pair[1])], color: c, width: 1.6 });
@@ -250,7 +276,7 @@ mod tests {
             coordinates,
             morph,
             show_locus: true,
-            gamuts: vec![(RgbSpace::srgb(), Color32::WHITE)],
+            gamuts: vec![Gamut::of(&RgbSpace::srgb(), Color32::WHITE)],
             method: Method::Bradford,
             adapt: 0.0,
         }

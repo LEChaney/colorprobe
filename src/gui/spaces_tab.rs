@@ -11,7 +11,7 @@ use crate::color::temperature::{D50, D65};
 use crate::explain::{color_source, spaces};
 
 use super::app::App;
-use super::space_scene::{self, Camera, Projector, SceneOptions};
+use super::space_scene::{self, Camera, Gamut, Projector, SceneOptions};
 
 /// The tab's settings, kept between frames.
 pub struct SpacesState {
@@ -22,6 +22,8 @@ pub struct SpacesState {
     pub show_p3: bool,
     pub show_rec2020: bool,
     pub show_panel: bool,
+    pub show_cie_rgb: bool,
+    pub show_xyz: bool,
     pub method: Method,
     pub adapt: f64,
     pub camera: Camera,
@@ -37,6 +39,8 @@ impl Default for SpacesState {
             show_p3: false,
             show_rec2020: false,
             show_panel: true,
+            show_cie_rgb: false,
+            show_xyz: false,
             method: Method::Bradford,
             adapt: 0.0,
             camera: Camera::default(),
@@ -74,6 +78,17 @@ fn controls(ui: &mut Ui, s: &mut SpacesState, have_panel: bool) {
     ui.checkbox(&mut s.show_rec2020, "Rec.2020 gamut");
     ui.add_enabled(have_panel, egui::Checkbox::new(&mut s.show_panel, "Your panel (last Display check)"))
         .on_disabled_hover_text("Run a Display check to add your panel's measured gamut.");
+    ui.checkbox(&mut s.show_cie_rgb, "CIE 1931 RGB primaries (700 / 546.1 / 435.8 nm)")
+        .on_hover_text(
+            "The three real lamps of the 1931 matching experiments. Each primary is a pure \
+             wavelength, so the corners sit on the spectrum curve, but the box still misses the \
+             cyan-greens: those are the colors that needed negative red.",
+        );
+    ui.checkbox(&mut s.show_xyz, "XYZ primaries (one unit of X, Y, Z)").on_hover_text(
+        "X, Y and Z as if they were lamps. No real light can be pure X or pure Z (they are \
+         'imaginary'), but the box they span holds every visible color: that is why the CIE \
+         chose them.",
+    );
 
     ui.separator();
     ui.heading("Chromatic adaptation");
@@ -132,18 +147,24 @@ fn view(ui: &mut Ui, s: &mut SpacesState, panel_space: Option<RgbSpace>) {
 
     let mut gamuts = Vec::new();
     if s.show_srgb {
-        gamuts.push((RgbSpace::srgb(), Color32::from_gray(230)));
+        gamuts.push(Gamut { own_colors: true, ..Gamut::of(&RgbSpace::srgb(), Color32::from_gray(230)) });
     }
     if s.show_p3 {
-        gamuts.push((RgbSpace::display_p3(), Color32::from_rgb(240, 120, 60)));
+        gamuts.push(Gamut::of(&RgbSpace::display_p3(), Color32::from_rgb(240, 120, 60)));
     }
     if s.show_rec2020 {
-        gamuts.push((RgbSpace::rec2020(), Color32::from_rgb(90, 140, 255)));
+        gamuts.push(Gamut::of(&RgbSpace::rec2020(), Color32::from_rgb(90, 140, 255)));
     }
     if s.show_panel
         && let Some(space) = panel_space
     {
-        gamuts.push((space, Color32::from_rgb(90, 220, 140)));
+        gamuts.push(Gamut::of(&space, Color32::from_rgb(90, 220, 140)));
+    }
+    if s.show_cie_rgb {
+        gamuts.push(Gamut::cie_rgb(Color32::from_rgb(255, 230, 90)));
+    }
+    if s.show_xyz {
+        gamuts.push(Gamut::xyz(Color32::from_rgb(200, 200, 255)));
     }
     let options = SceneOptions {
         coordinates: s.coordinates,

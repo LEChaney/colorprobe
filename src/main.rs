@@ -277,7 +277,7 @@ fn displays() {
         }
         match colorprobe::platform::mhc2_capabilities(&d.device_name) {
             Some(c) if c.supported => println!(
-                "  MHC2:      applied by the driver ({}-entry curves, {}×{} matrix)",
+                "  MHC2:      supported by the driver ({}-entry curves, {}×{} matrix)",
                 c.lut_entries, c.matrix_rows, c.matrix_columns
             ),
             Some(_) => println!("  MHC2:      NOT supported by the driver on this display: calibration profiles have no effect"),

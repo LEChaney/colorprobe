@@ -100,7 +100,7 @@ fn controls(ui: &mut Ui, s: &mut SpacesState, have_panel: bool) {
                 ui.selectable_value(&mut s.method, m, m.label());
             }
         });
-    ui.add(egui::Slider::new(&mut s.adapt, 0.0..=1.0).text("D65 → D50"));
+    ui.add(egui::Slider::new(&mut s.adapt, 0.0..=1.0).text("viewer adapted to D65 → D50"));
     ui.label(RichText::new(spaces::method(s.method)).small());
     let m = s.method.matrix(D65.to_xyz(1.0), D50.to_xyz(1.0));
     ui.label(RichText::new("The whole adaptation as one XYZ matrix:").small());

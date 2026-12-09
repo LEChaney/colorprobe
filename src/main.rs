@@ -107,8 +107,9 @@ enum Command {
         /// Comma-separated: sdr, gamut, hdr, images.
         #[arg(long, default_value = "sdr,gamut,hdr")]
         suites: String,
-        /// Patch size as a fraction of the screen (OLEDs dim large bright areas).
-        #[arg(long, default_value_t = 0.1)]
+        /// Patch size as a fraction of the screen (OLEDs dim large bright
+        /// areas: try 0.1 to see how much).
+        #[arg(long, default_value_t = 1.0)]
         area: f64,
         /// Wait after each patch is drawn before measuring, in ms (HDR
         /// brightness can ramp in over a second on some devices).

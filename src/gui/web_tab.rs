@@ -34,7 +34,7 @@ impl Default for WebState {
             server: None,
             port: 8723,
             lan: true,
-            area: 0.1,
+            area: 1.0,
             settle_ms: 1500,
             selected: [true, true, true, false],
             run: None,
@@ -155,7 +155,7 @@ fn controls(app: &mut App, ui: &mut Ui) {
         ui.checkbox(&mut app.web.selected[i], s.name()).on_hover_text(s.explanation());
     }
     ui.add(egui::Slider::new(&mut app.web.area, 0.02..=1.0).text("patch size (of screen)")).on_hover_text(
-        "OLED screens dim large bright areas (ABL). 10% is the usual HDR test size; use 100% to see the dimming.",
+        "1.0 fills the screen, so the sensor always sits on the patch. OLED screens dim large bright areas (ABL): compare with a smaller patch (0.1 is the usual HDR test size) to see how much.",
     );
     ui.add(egui::Slider::new(&mut app.web.settle_ms, 300..=4000).text("settle (ms)")).on_hover_text(
         "Wait after the page draws a patch. Phones and tablets fade HDR brightness in over about a second.",

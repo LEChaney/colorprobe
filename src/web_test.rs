@@ -123,6 +123,11 @@ fn sdr(p: &mut Probe) -> Result<()> {
     let points: Vec<(f64, f64)> = rows.iter().map(|(v, xyz)| (*v, xyz.y)).collect();
 
     println!("== SDR tone curve ==");
+    if white.y < black.y * 1.5 + 0.05 {
+        println!("  White measured no brighter than black: the colorimeter is not seeing this device's patches.
+");
+        return Ok(());
+    }
     println!("  white {:.2} cd/m² at xy {}, black {:.4} cd/m² (contrast {:.0}:1)", white.y, fmt_xy(white.xy()), black.y, white.y / black.y.max(1e-6));
     println!("  {:>5} {:>10} {:>9} {:>9} {:>9} {:>9} {:>9}", "level", "cd/m²", "% white", "sRGB pw", "2.2", "2.4", "Δu′v′");
     let span = white.y - black.y;

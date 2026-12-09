@@ -145,16 +145,20 @@ pub fn client_report(c: &ClientInfo) -> String {
 }
 
 fn sdr_report(readings: &[Xyz]) -> String {
-    let mut s = String::from("== SDR tone curve ==\n");
-    let (mut black, white) = (readings[0], readings[readings.len() - 1]);
+    let mut s = String::from("== SDR tone curve ==
+");
     // Near zero light the colorimeter can return non-physical XYZ (a
     // negative component, or X far above Y for a gray). That is sensor
     // noise, not light: count it as black.
-    if black.y < 0.2 && (black.x.min(black.z) < 0.0 || black.x > black.y * 2.0) {
-        s.push_str("  (black reading was sensor noise, not light: treated as 0)
+    let is_noise = |c: &Xyz| c.y < 0.2 && (c.x.min(c.z) < 0.0 || c.x > c.y * 2.0);
+    let cleaned: Vec<Xyz> =
+        readings.iter().map(|c| if is_noise(c) { Xyz { x: 0.0, y: 0.0, z: 0.0 } } else { *c }).collect();
+    if readings.iter().any(is_noise) {
+        s.push_str("  (near-black readings that were sensor noise, not light, are shown as 0)
 ");
-        black = Xyz { x: 0.0, y: 0.0, z: 0.0 };
     }
+    let readings = &cleaned[..];
+    let (black, white) = (readings[0], readings[readings.len() - 1]);
     if white.y < black.y * 1.5 + 0.05 {
         s.push_str("  White measured no brighter than black: the colorimeter is not seeing this device's patches.\n");
         return s;

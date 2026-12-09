@@ -99,6 +99,8 @@ pub struct Flow {
     hdr_model: Option<HdrModel>,
     /// The sRGB reference colors as measured through the pass-through.
     hdr_bare: Option<[Xyz; 3]>,
+    /// The HDR primaries check has been measured a second time.
+    hdr_remeasured: bool,
     /// What Windows reported before the run (HDR pass-through metadata).
     dxgi: Option<platform::DxgiColorimetry>,
 }
@@ -148,6 +150,7 @@ impl Flow {
             sdr_white,
             hdr_model: None,
             hdr_bare: None,
+            hdr_remeasured: false,
             dxgi: platform::dxgi_colorimetry(&display.device_name),
         };
         if hdr {
@@ -439,6 +442,28 @@ impl Flow {
                     return Err("calibration state lost".into());
                 };
                 let (model, first) = (&model, &first);
+                // White should be close to red + green + blue in brightness;
+                // if not, one reading caught a transient (the panel settling
+                // after the profile change). Measure the batch once more.
+                let sum_y = col(r)[1] + col(g)[1] + col(b)[1];
+                let white_y = col(white)[1];
+                if white_y <= 0.0 || (sum_y / white_y - 1.0).abs() > 0.05 {
+                    if !self.hdr_remeasured {
+                        self.hdr_remeasured = true;
+                        let _ = writeln!(
+                            self.report,
+                            "Red + green + blue ({sum_y:.1} cd/m²) didn't add up to white ({white_y:.1} cd/m²): measuring again"
+                        );
+                        let mut patches = vec![("black".to_owned(), self.nits([0.0; 3]))];
+                        patches.extend(self.reference_patches());
+                        let w = hdr::REFERENCE_WHITE;
+                        patches.push((format!("white ({w:.0} cd/m²)"), self.nits([w; 3])));
+                        return Ok(Some(Batch { title: "Measuring the colors again", patches, settle_first: PROFILE_SETTLE, wait_for: None }));
+                    }
+                    return Err(format!(
+                        "the readings are inconsistent twice in a row: red + green + blue = {sum_y:.1} cd/m², white = {white_y:.1} cd/m². Check that the colorimeter sits flat on the screen and nothing else changes the picture"
+                    ));
+                }
                 if let Some(bare) = &self.hdr_bare {
                     check_hdr_profile_applied(first, bare, &[*r, *g, *b])?;
                 }

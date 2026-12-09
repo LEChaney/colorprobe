@@ -61,19 +61,28 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
     use crate::color::mhc2_calibration::WhiteTarget;
     use crate::color::rgb_space::TransferFunction;
 
-    ui.heading("Calibrate (SDR, Auto Color Management)");
-    ui.label(
-        "Measures the bare panel, then builds and installs an MHC2 profile so Windows corrects its \
-         gamut, white and tone curve. For a display in SDR with Auto Color Management on.",
-    );
-    ui.small(
-        "Changes this display's default color profile: it installs a temporary pass-through profile, \
-         a first calibration, then the final one, switching Auto Color Management off and on after each so Windows really reloads it (the screen may flicker). Your current default stays in the list (Settings → \
-         Display → Color profile) and is put back if the run fails or you cancel. Quit vendor tools \
-         such as XPPen ColorMaster first: they can re-apply their own profile. About 110 patches, 3 minutes.",
-    );
+    use crate::platform::ColorMode;
+    let mode = app.patch.display.as_ref().map(|d| d.mode);
+    let hdr = mode == Some(ColorMode::Hdr);
+
+    ui.heading("Calibrate");
+    if hdr {
+        ui.label(
+            "This display is in HDR. Measures a gray ladder up to 1000 cd/m² and a few colors, then builds and              installs an HDR MHC2 profile: grays track PQ at the panel's current level (a laptop's brightness              slider stays in charge), white is D65, colors are corrected, and the real black, peak and              primaries are recorded for HDR apps and games. Above the level the panel can hold full-screen,              highlights are left to the display.",
+        );
+        ui.small(
+            "Changes this display's default HDR profile three times, switching HDR off and on after each so              Windows really reloads it: the screen goes dark for a few seconds each time. Your current HDR              default stays in the list and is put back if the run fails or you cancel. Measures with the              full patch window, so an OLED's peak is its full-screen peak. About 40 patches plus the SDR check.",
+        );
+    } else {
+        ui.label(
+            "Measures the bare panel, then builds and installs an MHC2 profile so Windows corrects its              gamut, white and tone curve. For a display in SDR with Auto Color Management on, or in HDR.",
+        );
+        ui.small(
+            "Changes this display's default color profile: it installs a temporary pass-through profile,              a first calibration, then the final one, switching Auto Color Management off and on after each so              Windows really reloads it (the screen may flicker). Your current default stays in the list              (Settings → Display → Color profile) and is put back if the run fails or you cancel. Quit vendor              tools such as XPPen ColorMaster first: they can re-apply their own profile. About 110 patches, 3 minutes.",
+        );
+    }
     let running = app.display_cal.is_some();
-    ui.add_enabled_ui(!running && app.check.is_none(), |ui| {
+    ui.add_enabled_ui(!running && app.check.is_none() && !hdr, |ui| {
         ui.horizontal(|ui| {
             ui.label("Tone:");
             let tone = &mut app.cal_targets.tone;
@@ -93,7 +102,7 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
         });
         ui.checkbox(&mut app.cal_skip_baseline, "Skip the \"before\" accuracy check");
     });
-    let acm = app.patch.display.as_ref().is_some_and(|d| d.mode == crate::platform::ColorMode::AutoColorManaged);
+    let acm = matches!(mode, Some(ColorMode::AutoColorManaged | ColorMode::Hdr));
     ui.horizontal(|ui| {
         if ui
             .add_enabled(can_start(app) && acm, egui::Button::new(RichText::new("Calibrate this display").strong()))
@@ -102,7 +111,7 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
             app.request_run(super::app::PendingRun::Calibrate);
         }
         if !acm {
-            ui.small("Needs the patch window on a display in SDR with Auto Color Management on.");
+            ui.small("Needs the patch window on a display in HDR, or in SDR with Auto Color Management on.");
         }
     });
     if let Some(report) = app.display_cal_report.clone() {

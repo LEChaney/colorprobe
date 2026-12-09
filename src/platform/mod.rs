@@ -280,6 +280,59 @@ pub fn remove_profile(device_name: &str, name: &str) -> Result<(), String> {
     }
 }
 
+/// Associate a profile and make it the default, for SDR or for HDR use.
+pub fn add_default_profile_for(device_name: &str, name: &str, hdr: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::add_default_profile_for(device_name, name, hdr)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_name, name, hdr);
+        Err("only supported on Windows".into())
+    }
+}
+
+/// Remove one SDR or HDR profile association.
+pub fn remove_profile_for(device_name: &str, name: &str, hdr: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::remove_profile_for(device_name, name, hdr)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_name, name, hdr);
+        Err("only supported on Windows".into())
+    }
+}
+
+/// The display's default HDR profile, if any.
+pub fn hdr_default_profile(device_name: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::hdr_default_profile(device_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_name;
+        None
+    }
+}
+
+/// Switch Windows HDR on or off for one display. This changes a system
+/// setting until switched back, so callers must restore it.
+pub fn set_hdr(device_name: &str, enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::set_hdr(device_name, enabled)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_name, enabled);
+        Err("only supported on Windows".into())
+    }
+}
+
 /// Install a profile file (copies it into [`color_directory`]). Installing
 /// alone changes nothing on screen; associating it with a display does.
 pub fn install_profile(path: &std::path::Path) -> Result<(), String> {

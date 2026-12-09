@@ -27,6 +27,7 @@ pub mod icc_write;
 pub mod locus;
 pub mod matrix;
 pub mod mhc2_calibration;
+pub mod mhc2_hdr;
 pub mod observer;
 pub mod patch_color;
 pub mod rgb_space;

@@ -21,6 +21,7 @@ use std::time::Duration;
 use crate::color::icc_write::DisplayProfile;
 use crate::color::matrix::Mat3;
 use crate::color::mhc2_calibration::{self as cal, NativeMeasurements, NativeModel, Reading, Targets, WhiteTarget};
+use crate::color::mhc2_hdr::{self as hdr, HdrMeasurements, HdrModel};
 use crate::color::patch_color::PatchColor;
 use crate::color::temperature::D65;
 use crate::color::xyz::{Xy, Xyz};
@@ -91,17 +92,27 @@ pub struct Flow {
     first: Option<Mat3>,
     target: Option<Mat3>,
     report: String,
+    /// Calibrating Windows' HDR mode rather than SDR with ACM.
+    hdr: bool,
+    /// SDR white in HDR mode (cd/m²): the patch window's scRGB 1.0.
+    sdr_white: f64,
+    hdr_model: Option<HdrModel>,
+    /// What Windows reported before the run (HDR pass-through metadata).
+    dxgi: Option<platform::DxgiColorimetry>,
 }
 
 impl Flow {
     /// Check the display can be calibrated and return the first batch. With
     /// `skip_baseline`, this already installs the pass-through profile.
     pub fn start(display: &DisplayInfo, targets: Targets, skip_baseline: bool) -> Result<(Flow, Batch), String> {
+        let hdr = display.mode == ColorMode::Hdr;
+        let sdr_white = display.sdr_white_nits.unwrap_or(0.0);
         match display.mode {
             ColorMode::AutoColorManaged => {}
-            ColorMode::Hdr => {
-                return Err("This display is in HDR mode. SDR calibration needs it in SDR with Auto Color Management on.".into());
+            ColorMode::Hdr if sdr_white <= 0.0 => {
+                return Err("Windows didn't report this display's SDR white level, which HDR patches need.".into());
             }
+            ColorMode::Hdr => {}
             ColorMode::Sdr => {
                 return Err("Auto Color Management is off for this display. Windows only applies MHC2 calibration with \
                      ACM (or HDR) on: turn it on in Settings → Display, then try again."
@@ -111,7 +122,11 @@ impl Flow {
         let stamp = timestamp();
         let short = display.friendly_name.trim().replace(|c: char| !c.is_ascii_alphanumeric(), "");
         let short = if short.is_empty() { "display".to_owned() } else { short };
-        let previous = platform::profile_setup(&display.device_name).and_then(|s| s.default_profile);
+        let previous = if hdr {
+            platform::hdr_default_profile(&display.device_name)
+        } else {
+            platform::profile_setup(&display.device_name).and_then(|s| s.default_profile)
+        };
         let mut flow = Flow {
             device: display.device_name.clone(),
             display_name: display.short_name(),
@@ -127,8 +142,20 @@ impl Flow {
             first: None,
             target: None,
             report: String::new(),
+            hdr,
+            sdr_white,
+            hdr_model: None,
+            dxgi: platform::dxgi_colorimetry(&display.device_name),
         };
-        let _ = writeln!(flow.report, "Calibrating {} to {}", flow.display_name, describe(targets));
+        if hdr {
+            let _ = writeln!(
+                flow.report,
+                "Calibrating {} in HDR: PQ tone tracking, D65 white, SDR white {:.0} cd/m²",
+                flow.display_name, sdr_white
+            );
+        } else {
+            let _ = writeln!(flow.report, "Calibrating {} to {}", flow.display_name, describe(targets));
+        }
         let _ = writeln!(flow.report, "Previous default profile: {}", flow.previous.as_deref().unwrap_or("none"));
         if skip_baseline {
             let batch = flow.begin_native()?;
@@ -149,6 +176,9 @@ impl Flow {
     ///
     /// [`abort`]: Flow::abort
     pub fn advance(&mut self, readings: &[Xyz]) -> Result<Option<Batch>, String> {
+        if self.hdr {
+            return self.advance_hdr(readings);
+        }
         match self.phase {
             Phase::Baseline => {
                 self.baseline = Some(accuracy::evaluate(TestSpace::Srgb8, readings, None));
@@ -234,15 +264,16 @@ impl Flow {
         }
         if !self.installed.is_empty()
             && let Some(p) = &self.previous
-            && let Err(e) = platform::add_default_profile(&self.device, p)
+            && let Err(e) = platform::add_default_profile_for(&self.device, p, self.hdr)
         {
             let _ = writeln!(self.report, "Could not restore {p} as the default: {e}. Pick it in Settings → Display → Color profile.");
         }
+        let any_installed = !self.installed.is_empty();
         for name in std::mem::take(&mut self.installed) {
-            let _ = platform::remove_profile(&self.device, &name);
+            let _ = platform::remove_profile_for(&self.device, &name, self.hdr);
             let _ = platform::uninstall_profile(&name);
         }
-        if let Err(e) = reload_color_pipeline(&self.device) {
+        if any_installed && let Err(e) = reload_color_pipeline(&self.device, self.hdr) {
             let _ = writeln!(
                 self.report,
                 "Could not make Windows reload the profile ({e}): switch Auto Color Management off and on in Settings → Display."
@@ -264,6 +295,9 @@ impl Flow {
     }
 
     fn begin_native(&mut self) -> Result<Batch, String> {
+        if self.hdr {
+            return self.begin_hdr_native();
+        }
         let name = self.pass_name.clone();
         let wait = self.install_as_default(&name, &cal::passthrough_profile())?;
         self.phase = Phase::Native;
@@ -281,7 +315,7 @@ impl Flow {
     fn finish(&mut self, after: &SpaceResult, grays: &[(f64, Xyz)]) {
         // Only the final profile stays.
         for name in self.installed.iter().filter(|n| **n != self.final_name) {
-            let _ = platform::remove_profile(&self.device, name);
+            let _ = platform::remove_profile_for(&self.device, name, self.hdr);
             let _ = platform::uninstall_profile(name);
         }
         self.installed.retain(|n| *n == self.final_name);
@@ -312,11 +346,215 @@ impl Flow {
         std::fs::write(&path, profile.to_bytes()).map_err(|e| format!("writing {}: {e}", path.display()))?;
         platform::install_profile(&path)?;
         self.installed.push(name.to_owned());
-        platform::add_default_profile(&self.device, name)?;
-        reload_color_pipeline(&self.device)?;
+        platform::add_default_profile_for(&self.device, name, self.hdr)?;
+        reload_color_pipeline(&self.device, self.hdr)?;
         let red = profile.red.xy().ok_or("the profile's red primary has no chromaticity")?;
         Ok(ProfileWait { device: self.device.clone(), name: name.to_owned(), red })
     }
+}
+
+// ----- HDR ----------------------------------------------------------------------
+
+impl Flow {
+    /// An scRGB patch for absolute linear BT.709 light (cd/m²). The patch
+    /// window treats scRGB 1.0 as SDR white.
+    fn nits(&self, rgb: [f64; 3]) -> PatchColor {
+        PatchColor::ScRgb(rgb.map(|v| v / self.sdr_white))
+    }
+
+    fn ladder_patches(&self) -> Vec<(String, PatchColor)> {
+        hdr::LADDER.iter().map(|&n| (format!("gray {n} cd/m²"), self.nits([n; 3]))).collect()
+    }
+
+    fn reference_patches(&self) -> Vec<(String, PatchColor)> {
+        ["sRGB red", "sRGB green", "sRGB blue"]
+            .iter()
+            .zip(hdr::srgb_inputs())
+            .map(|(name, c)| (format!("{name} ({:.0} cd/m² white)", hdr::REFERENCE_WHITE), self.nits(c)))
+            .collect()
+    }
+
+    fn begin_hdr_native(&mut self) -> Result<Batch, String> {
+        let d = self.dxgi.as_ref();
+        let pass = hdr::hdr_profile(
+            "colorprobe HDR pass-through (temporary)".into(),
+            [d.map(|d| d.red), d.map(|d| d.green), d.map(|d| d.blue)],
+            d.map_or(0.0, |d| d.min_nits),
+            d.map_or(1000.0, |d| d.max_nits).max(100.0),
+            &Mat3::IDENTITY,
+            hdr::identity_luts(),
+            "'Purpose':'pass-through for measuring the bare panel'",
+        );
+        let name = self.pass_name.clone();
+        self.install_as_default(&name, &pass)?;
+        self.phase = Phase::Native;
+        let mut patches = vec![("black".to_owned(), self.nits([0.0; 3]))];
+        patches.extend(self.ladder_patches());
+        patches.extend(self.reference_patches());
+        for (name, c) in ["BT.2020 red", "BT.2020 green", "BT.2020 blue"].iter().zip(hdr::wide_inputs()) {
+            patches.push(((*name).to_owned(), self.nits(c)));
+        }
+        Ok(Batch { title: "Measuring the bare panel (HDR)", patches, settle_first: PROFILE_SETTLE, wait_for: None })
+    }
+
+    fn advance_hdr(&mut self, readings: &[Xyz]) -> Result<Option<Batch>, String> {
+        let n_ladder = hdr::LADDER.len();
+        match self.phase {
+            Phase::Baseline => {
+                self.baseline = Some(accuracy::evaluate(TestSpace::Srgb8, readings, None));
+                self.begin_hdr_native().map(Some)
+            }
+            Phase::Native => {
+                if readings.len() < 1 + n_ladder + 6 {
+                    return Err("missing readings".into());
+                }
+                let black = readings[0];
+                let grays = hdr::LADDER.iter().copied().zip(readings[1..=n_ladder].iter().copied()).collect();
+                let rest = &readings[1 + n_ladder..];
+                let m = HdrMeasurements { black, grays, srgb: [rest[0], rest[1], rest[2]], wide: [rest[3], rest[4], rest[5]] };
+                let model = HdrModel::from_measurements(&m)?;
+                self.report.push_str(&hdr_model_report(&model));
+                let first = model.initial_matrix().ok_or("the measured colors are not independent")?;
+                let profile = self.hdr_calibrated(&model, &first, "colorprobe HDR calibration (pass 1)".into());
+                let name = self.first_name.clone();
+                self.install_as_default(&name, &profile)?;
+                self.hdr_model = Some(model);
+                self.first = Some(first);
+                self.phase = Phase::Primaries;
+                let mut patches = vec![("black".to_owned(), self.nits([0.0; 3]))];
+                patches.extend(self.reference_patches());
+                Ok(Some(Batch { title: "Checking how Windows applies it", patches, settle_first: PROFILE_SETTLE, wait_for: None }))
+            }
+            Phase::Primaries => {
+                let [black, r, g, b] = readings else { return Err("expected 4 readings".into()) };
+                let col = |p: &Xyz| [p.x - black.x, p.y - black.y, p.z - black.z];
+                let measured = Mat3::from_columns(col(r), col(g), col(b));
+                let (Some(model), Some(first)) = (&self.hdr_model, &self.first) else {
+                    return Err("calibration state lost".into());
+                };
+                let refined = hdr::refine_matrix(first, &measured, model.scale).ok_or("measured colors are not independent")?;
+                let _ = writeln!(self.report, "Matrix after pass 1:\n{}\nRefined:\n{}", fmt_mat(first), fmt_mat(&refined));
+                check_refinement(first, &refined)?;
+                let profile = self.hdr_calibrated(model, &refined, format!("colorprobe HDR calibration {}", timestamp()));
+                let name = self.final_name.clone();
+                self.install_as_default(&name, &profile)?;
+                self.phase = Phase::After;
+                let mut patches = srgb_patches();
+                patches.extend(self.ladder_patches());
+                patches.extend(self.reference_patches());
+                Ok(Some(Batch {
+                    title: "After: SDR content, gray ladder and colors",
+                    patches,
+                    settle_first: PROFILE_SETTLE,
+                    wait_for: None,
+                }))
+            }
+            Phase::After => {
+                let n = accuracy::test_patches(TestSpace::Srgb8).len();
+                if readings.len() < n + n_ladder + 3 {
+                    return Err("missing readings".into());
+                }
+                let after = accuracy::evaluate(TestSpace::Srgb8, &readings[..n], None);
+                let grays: Vec<(f64, Xyz)> = hdr::LADDER.iter().copied().zip(readings[n..n + n_ladder].iter().copied()).collect();
+                let colors = &readings[n + n_ladder..n + n_ladder + 3];
+                self.finish_hdr(&after, &grays, colors);
+                Ok(None)
+            }
+            Phase::Done => Ok(None),
+        }
+    }
+
+    fn hdr_calibrated(&self, model: &HdrModel, matrix: &Mat3, description: String) -> DisplayProfile {
+        hdr::hdr_profile(
+            description,
+            model.primaries,
+            model.black.y,
+            model.peak,
+            matrix,
+            model.lookup_tables(cal::LUT_SIZE),
+            &format!("'Scale':'{:.3}','TracksTo':'{:.0}'", model.scale, model.track_max),
+        )
+    }
+
+    fn finish_hdr(&mut self, after: &SpaceResult, grays: &[(f64, Xyz)], colors: &[Xyz]) {
+        for name in self.installed.iter().filter(|n| **n != self.final_name) {
+            let _ = platform::remove_profile_for(&self.device, name, true);
+            let _ = platform::uninstall_profile(name);
+        }
+        self.installed.retain(|n| *n == self.final_name);
+        let scale = self.hdr_model.as_ref().map_or(1.0, |m| m.scale);
+        let black = self.hdr_model.as_ref().map_or(Xyz::default(), |m| m.black);
+        let _ = writeln!(self.report, "\n== Calibrated: {} ==", self.final_name);
+        let _ = writeln!(self.report, "== Gray ladder (target: requested × {scale:.3}, D65) ==");
+        let _ = writeln!(self.report, "  {:>9} {:>10} {:>10} {:>9} {:>15} {:>8}", "requested", "target", "measured", "% target", "xy", "Δu′v′");
+        for &(n, xyz) in grays {
+            let y = xyz.y - black.y;
+            let duv = xyz.uv().map_or(f64::NAN, |uv| uv.distance(D65.to_uv()));
+            let _ = writeln!(
+                self.report,
+                "  {:>9.1} {:>10.2} {:>10.2} {:>9.1} {:>15} {:>8.4}",
+                n,
+                n * scale,
+                y,
+                y / (n * scale) * 100.0,
+                fmt_xy(xyz.xy()),
+                duv
+            );
+        }
+        let _ = writeln!(self.report, "== Colors at {:.0} cd/m² white (scRGB) ==", hdr::REFERENCE_WHITE);
+        let targets = [Xy::new(0.64, 0.33), Xy::new(0.30, 0.60), Xy::new(0.15, 0.06)];
+        let target_y = [0.2126, 0.7152, 0.0722];
+        for (i, name) in ["red", "green", "blue"].iter().enumerate() {
+            let Some(c) = colors.get(i) else { continue };
+            let y = c.y - black.y;
+            let want = target_y[i] * hdr::REFERENCE_WHITE * scale;
+            let _ = writeln!(
+                self.report,
+                "  sRGB {name:<6} target {:.4},{:.4}  measured {}  {:.1} cd/m² ({:.0}% of target)",
+                targets[i].x,
+                targets[i].y,
+                fmt_xy(c.xy()),
+                y,
+                y / want * 100.0
+            );
+        }
+        let _ = writeln!(self.report, "\nSDR content in HDR (8-bit sRGB, shown at SDR white):");
+        if let Some(b) = &self.baseline {
+            self.report.push_str(&space_report("Before", b));
+        }
+        self.report.push_str(&space_report("After", after));
+        if let Some(b) = &self.baseline {
+            let (wb, wa) = (accuracy::averages(b), accuracy::averages(after));
+            let _ = writeln!(self.report, "Average sRGB ΔE00: before {:.2}, after {:.2}", wb.0, wa.0);
+        }
+        let _ = writeln!(
+            self.report,
+            "\nThe new profile is the HDR default for {}. Your previous HDR default ({}) is still associated: \
+             pick it in Settings → Display → Color profile (with HDR on) to switch back.",
+            self.display_name,
+            self.previous.as_deref().unwrap_or("none")
+        );
+        self.phase = Phase::Done;
+    }
+}
+
+fn hdr_model_report(model: &HdrModel) -> String {
+    let mut s = String::from("\n== Bare panel (HDR) ==\n");
+    let _ = writeln!(s, "  black  {:8.4} cd/m²  xy {}", model.black.y, fmt_xy(model.black.xy()));
+    for (name, p) in ["red", "green", "blue"].iter().zip(model.primaries) {
+        let _ = writeln!(s, "  {name:<6} primary xy {}", fmt_xy(p));
+    }
+    let _ = writeln!(s, "  peak   {:8.1} cd/m² (full patch)", model.peak);
+    let _ = writeln!(
+        s,
+        "  level  {:.3} × requested over 25–203 cd/m² (brightness slider and panel), tracks PQ within 10% up to {:.0} cd/m²",
+        model.scale, model.track_max
+    );
+    let _ = writeln!(s, "  {:>9} {:>10}", "requested", "measured/requested");
+    for &(n, r) in &model.tracking {
+        let _ = writeln!(s, "  {:>9.1} {:>10.3}", n, r);
+    }
+    s
 }
 
 /// Make Windows actually start using a newly associated profile.
@@ -324,8 +562,16 @@ impl Flow {
 /// Changing the default profile updates what Windows *reports* at once (DXGI
 /// and Settings), but on some systems the color pipeline keeps the previous
 /// profile's matrix and curves until the display is reconfigured. Switching
-/// Auto Color Management off and back on forces that reload.
-fn reload_color_pipeline(device: &str) -> Result<(), String> {
+/// Auto Color Management off and back on forces that reload; in HDR mode,
+/// switching HDR off and back on does.
+fn reload_color_pipeline(device: &str, hdr: bool) -> Result<(), String> {
+    if hdr {
+        platform::set_hdr(device, false)?;
+        std::thread::sleep(Duration::from_millis(2500));
+        platform::set_hdr(device, true)?;
+        std::thread::sleep(Duration::from_millis(3000));
+        return Ok(());
+    }
     platform::set_auto_color_management(device, false)?;
     std::thread::sleep(Duration::from_millis(1500));
     platform::set_auto_color_management(device, true)?;

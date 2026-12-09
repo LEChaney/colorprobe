@@ -272,11 +272,11 @@ pub fn lookup_tables(model: &NativeModel, tone: TransferFunction, size: usize) -
 /// Entries in each SDR lookup table.
 pub const LUT_SIZE: usize = 1024;
 
-fn xyz_of_column(m: &Mat3, c: usize) -> Xyz {
+pub(crate) fn xyz_of_column(m: &Mat3, c: usize) -> Xyz {
     Xyz::from_array([m.0[0][c], m.0[1][c], m.0[2][c]])
 }
 
-fn mhc2_matrix(m: &Mat3) -> [[f64; 4]; 3] {
+pub(crate) fn mhc2_matrix(m: &Mat3) -> [[f64; 4]; 3] {
     m.0.map(|row| [row[0], row[1], row[2], 0.0])
 }
 

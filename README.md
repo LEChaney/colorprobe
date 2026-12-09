@@ -118,7 +118,7 @@ colorprobe ramp [--from R,G,B] [--to R,G,B] [--steps N]
 colorprobe web-probe [--suites sdr,gamut,hdr,images] [--area 0.1] [--port 8723]
                                 serve the patch page and measure the device that opens it
 colorprobe calibrate [--white d65|native] [--tone srgb|2.2]
-                                measure the display and install an MHC2 calibration profile (experimental;
+                                measure the display and install an MHC2 calibration profile, SDR+ACM or HDR (experimental;
                                 also in the app: Display check → Calibrate)
 colorprobe test-display [--ccss FILE] [--spaces srgb,p3,adobe,rec2020|all|none] [--no-native] [--profile-ab]
                                 native gamut + color space accuracy, patch window fullscreen

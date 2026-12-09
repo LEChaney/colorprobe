@@ -399,22 +399,86 @@ pub fn defaults_by_scope(device_name: &str) -> (Option<String>, Option<String>) 
 
 /// Associate an installed profile with the display and make it the default.
 pub fn add_default_profile(device_name: &str, name: &str) -> Result<(), String> {
-    let path = path_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?;
-    // SAFETY: plain call with valid arguments.
-    unsafe {
-        ColorProfileAddDisplayAssociation(scope_of(&path), &HSTRING::from(name), path.targetInfo.adapterId, path.sourceInfo.id, true, false)
-    }
-    .map_err(|e| format!("could not add {name}: {e}"))
+    add_default_profile_for(device_name, name, false)
 }
 
 /// Remove one association.
 pub fn remove_profile(device_name: &str, name: &str) -> Result<(), String> {
+    remove_profile_for(device_name, name, false)
+}
+
+/// Associate a profile and make it the default, for SDR (`hdr` false) or
+/// for HDR ("advanced color") use.
+pub fn add_default_profile_for(device_name: &str, name: &str, hdr: bool) -> Result<(), String> {
+    use windows::Win32::UI::ColorSystem::{CPST_EXTENDED_DISPLAY_COLOR_MODE, ColorProfileSetDisplayDefaultAssociation};
+    let path = path_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?;
+    let scope = scope_of(&path);
+    let (adapter, source) = (path.targetInfo.adapterId, path.sourceInfo.id);
+    // SAFETY: plain calls with valid arguments.
+    unsafe {
+        ColorProfileAddDisplayAssociation(scope, &HSTRING::from(name), adapter, source, true, hdr)
+            .map_err(|e| format!("could not add {name}: {e}"))?;
+        if hdr {
+            ColorProfileSetDisplayDefaultAssociation(scope, &HSTRING::from(name), CPT_ICC, CPST_EXTENDED_DISPLAY_COLOR_MODE, adapter, source)
+                .map_err(|e| format!("could not make {name} the HDR default: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Remove one SDR or HDR association.
+pub fn remove_profile_for(device_name: &str, name: &str, hdr: bool) -> Result<(), String> {
     let path = path_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?;
     // SAFETY: plain call with valid arguments.
     unsafe {
-        ColorProfileRemoveDisplayAssociation(scope_of(&path), &HSTRING::from(name), path.targetInfo.adapterId, path.sourceInfo.id, false)
+        ColorProfileRemoveDisplayAssociation(scope_of(&path), &HSTRING::from(name), path.targetInfo.adapterId, path.sourceInfo.id, hdr)
     }
     .map_err(|e| format!("could not remove {name}: {e}"))
+}
+
+/// The display's default HDR ("advanced color") profile, if any.
+pub fn hdr_default_profile(device_name: &str) -> Option<String> {
+    use windows::Win32::UI::ColorSystem::CPST_EXTENDED_DISPLAY_COLOR_MODE;
+    let path = path_named(device_name)?;
+    // SAFETY: out-pointer handled by take_pwstr.
+    unsafe {
+        ColorProfileGetDisplayDefault(scope_of(&path), path.targetInfo.adapterId, path.sourceInfo.id, CPT_ICC, CPST_EXTENDED_DISPLAY_COLOR_MODE)
+    }
+    .ok()
+    .and_then(take_pwstr)
+    .filter(|s| !s.is_empty())
+}
+
+/// `DISPLAYCONFIG_DEVICE_INFO_SET_HDR_STATE` (wingdi.h, SDK 10.0.26100).
+const SET_HDR_STATE: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCONFIG_DEVICE_INFO_TYPE(16);
+/// `DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE`, the older HDR switch.
+const SET_ADVANCED_COLOR_STATE: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCONFIG_DEVICE_INFO_TYPE(10);
+
+/// Switch Windows HDR on or off for one display (Settings → Display → Use
+/// HDR). It stays until changed back, so callers must restore it.
+pub fn set_hdr(device_name: &str, enabled: bool) -> Result<(), String> {
+    let path = path_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?;
+    let send = |kind| {
+        let packet = SetWcgState {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: kind,
+                size: std::mem::size_of::<SetWcgState>() as u32,
+                adapterId: path.targetInfo.adapterId,
+                id: path.targetInfo.id,
+            },
+            flags: u32::from(enabled),
+        };
+        // SAFETY: `packet` is a repr(C) request (header + one bitfield) that
+        // matches DISPLAYCONFIG_SET_HDR_STATE and _SET_ADVANCED_COLOR_STATE.
+        unsafe { DisplayConfigSetDeviceInfo((&packet as *const SetWcgState).cast()) }
+    };
+    match send(SET_HDR_STATE) {
+        0 => Ok(()),
+        _ => match send(SET_ADVANCED_COLOR_STATE) {
+            0 => Ok(()),
+            status => Err(format!("Windows refused to switch HDR (error {status})")),
+        },
+    }
 }
 
 /// What DXGI reports for the output with this GDI name.

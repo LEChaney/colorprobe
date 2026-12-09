@@ -132,6 +132,7 @@ impl WebProbe {
     pub fn start(bind: &str, port: u16) -> std::io::Result<WebProbe> {
         let listener = TcpListener::bind((bind, port))?;
         let port = listener.local_addr()?.port();
+        let local_only = listener.local_addr()?.ip().is_loopback();
         let shared = Arc::new(Shared {
             state: Mutex::new(State { area: 1.0, ..State::default() }),
             changed: Condvar::new(),
@@ -145,7 +146,6 @@ impl WebProbe {
                 });
             }
         });
-        let local_only = listener.local_addr()?.ip().is_loopback();
         Ok(WebProbe { shared, port, local_only })
     }
 

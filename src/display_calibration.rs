@@ -33,6 +33,26 @@ const LEVELS: [u8; 19] = [8, 16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 144, 160,
 const GRAYS: [u8; 10] = [26, 51, 77, 102, 128, 153, 179, 204, 230, 255];
 /// Time for Windows to load a newly associated profile.
 pub const PROFILE_SETTLE: Duration = Duration::from_secs(4);
+/// Give up if Windows hasn't loaded a new profile after this long.
+pub const PROFILE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A profile Windows must have loaded before a batch is measured.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileWait {
+    pub device: String,
+    pub name: String,
+    /// The red primary the profile declares, which Windows reports (DXGI)
+    /// once the profile is in use.
+    pub red: Xy,
+}
+
+impl ProfileWait {
+    /// Is Windows using the profile yet?
+    pub fn loaded(&self) -> bool {
+        platform::dxgi_colorimetry(&self.device)
+            .is_some_and(|d| (d.red.x - self.red.x).abs() < 0.002 && (d.red.y - self.red.y).abs() < 0.002)
+    }
+}
 
 /// Patches to show and measure, in order.
 pub struct Batch {
@@ -41,6 +61,9 @@ pub struct Batch {
     pub patches: Vec<(String, PatchColor)>,
     /// Wait this long before the first patch (a profile was just changed).
     pub settle_first: Duration,
+    /// Before measuring, wait until Windows uses this profile. Measuring
+    /// with the previous profile still active would spoil the calibration.
+    pub wait_for: Option<ProfileWait>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +134,12 @@ impl Flow {
             let batch = flow.begin_native()?;
             Ok((flow, batch))
         } else {
-            let batch = Batch { title: "Before: sRGB accuracy", patches: srgb_patches(), settle_first: Duration::from_millis(1500) };
+            let batch = Batch {
+                title: "Before: sRGB accuracy",
+                patches: srgb_patches(),
+                settle_first: Duration::from_millis(1500),
+                wait_for: None,
+            };
             Ok((flow, batch))
         }
     }
@@ -141,7 +169,7 @@ impl Flow {
                 let first = cal::initial_matrix(&model, &target);
                 let profile = cal::calibrated_profile(&model, self.targets, &first, "colorprobe calibration (pass 1)".into());
                 let name = self.first_name.clone();
-                self.install_as_default(&name, &profile)?;
+                let wait = self.install_as_default(&name, &profile)?;
                 self.model = Some(model);
                 self.first = Some(first);
                 self.target = Some(target);
@@ -152,7 +180,12 @@ impl Flow {
                     rgb[c] = 255;
                     patches.push(((*name).to_owned(), PatchColor::Untagged8(rgb)));
                 }
-                Ok(Some(Batch { title: "Checking how Windows applies it", patches, settle_first: PROFILE_SETTLE }))
+                Ok(Some(Batch {
+                    title: "Checking how Windows applies it",
+                    patches,
+                    settle_first: PROFILE_SETTLE,
+                    wait_for: Some(wait),
+                }))
             }
             Phase::Primaries => {
                 let [black, r, g, b] = readings else { return Err("expected 4 readings".into()) };
@@ -164,13 +197,19 @@ impl Flow {
                 let refined =
                     cal::refine_matrix(first, &measured, target).ok_or("measured primaries are not independent")?;
                 let _ = writeln!(self.report, "Matrix after pass 1:\n{}\nRefined:\n{}", fmt_mat(first), fmt_mat(&refined));
+                check_refinement(first, &refined)?;
                 let profile = cal::calibrated_profile(model, self.targets, &refined, format!("colorprobe calibration {}", timestamp()));
                 let name = self.final_name.clone();
-                self.install_as_default(&name, &profile)?;
+                let wait = self.install_as_default(&name, &profile)?;
                 self.phase = Phase::After;
                 let mut patches = srgb_patches();
                 patches.extend(GRAYS.iter().map(|&l| (format!("gray {l}"), PatchColor::Untagged8([l; 3]))));
-                Ok(Some(Batch { title: "After: sRGB accuracy and gray ramp", patches, settle_first: PROFILE_SETTLE }))
+                Ok(Some(Batch {
+                    title: "After: sRGB accuracy and gray ramp",
+                    patches,
+                    settle_first: PROFILE_SETTLE,
+                    wait_for: Some(wait),
+                }))
             }
             Phase::After => {
                 let n = accuracy::test_patches(TestSpace::Srgb8).len();
@@ -220,7 +259,7 @@ impl Flow {
 
     fn begin_native(&mut self) -> Result<Batch, String> {
         let name = self.pass_name.clone();
-        self.install_as_default(&name, &cal::passthrough_profile())?;
+        let wait = self.install_as_default(&name, &cal::passthrough_profile())?;
         self.phase = Phase::Native;
         let mut patches = vec![("black".to_owned(), PatchColor::Untagged8([0, 0, 0]))];
         for (c, channel) in ["red", "green", "blue"].iter().enumerate() {
@@ -230,7 +269,7 @@ impl Flow {
                 patches.push((format!("{channel} {level}"), PatchColor::Untagged8(rgb)));
             }
         }
-        Ok(Batch { title: "Measuring the bare panel", patches, settle_first: PROFILE_SETTLE })
+        Ok(Batch { title: "Measuring the bare panel", patches, settle_first: PROFILE_SETTLE, wait_for: Some(wait) })
     }
 
     fn finish(&mut self, after: &SpaceResult, grays: &[(f64, Xyz)]) {
@@ -260,14 +299,16 @@ impl Flow {
         self.phase = Phase::Done;
     }
 
-    /// Write `profile` to a file, install it, and make it the display's default.
-    fn install_as_default(&mut self, name: &str, profile: &DisplayProfile) -> Result<(), String> {
+    /// Write `profile` to a file, install it, and make it the display's
+    /// default. Returns what to wait for before measuring with it.
+    fn install_as_default(&mut self, name: &str, profile: &DisplayProfile) -> Result<ProfileWait, String> {
         let path = save_path(name).map_err(|e| e.to_string())?;
         std::fs::write(&path, profile.to_bytes()).map_err(|e| format!("writing {}: {e}", path.display()))?;
         platform::install_profile(&path)?;
         self.installed.push(name.to_owned());
         platform::add_default_profile(&self.device, name)?;
-        Ok(())
+        let red = profile.red.xy().ok_or("the profile's red primary has no chromaticity")?;
+        Ok(ProfileWait { device: self.device.clone(), name: name.to_owned(), red })
     }
 }
 
@@ -362,6 +403,30 @@ fn gray_report(grays: &[(f64, Xyz)], targets: Targets) -> String {
     s
 }
 
+/// The refinement only corrects small errors in how Windows applies the
+/// pass 1 profile. If it has to remix the channels heavily, the bare panel
+/// was not measured bare (usually: Windows was still using the previous
+/// profile), and a profile built from it would be wrong.
+fn check_refinement(first: &Mat3, refined: &Mat3) -> Result<(), String> {
+    let Some(change) = first.inverse().map(|f| f * *refined) else {
+        return Err("the pass 1 matrix is not invertible".into());
+    };
+    let scale = (0..3).map(|i| change.0[i][i]).sum::<f64>() / 3.0;
+    let worst = (0..3)
+        .flat_map(|i| (0..3).map(move |j| (i, j)))
+        .map(|(i, j)| (change.0[i][j] / scale - if i == j { 1.0 } else { 0.0 }).abs())
+        .fold(0.0, f64::max);
+    if worst > 0.08 {
+        return Err(format!(
+            "the panel did not respond as measured (the correction would change a channel by {:.0}%). \
+             Most likely Windows was still using the previous profile while the bare panel was measured. \
+             Nothing was kept; run the calibration again",
+            worst * 100.0
+        ));
+    }
+    Ok(())
+}
+
 fn fmt_mat(m: &Mat3) -> String {
     m.0.iter().map(|r| format!("  {:+.5} {:+.5} {:+.5}", r[0], r[1], r[2])).collect::<Vec<_>>().join("\n")
 }
@@ -369,4 +434,19 @@ fn fmt_mat(m: &Mat3) -> String {
 /// UTC timestamp for file names, to the minute.
 fn timestamp() -> String {
     crate::web_probe::suite::file_stamp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refinement_check_rejects_a_heavy_remix() {
+        let first = Mat3([[0.98619, 0.0, 0.0], [0.0, 0.98619, 0.0], [0.0, 0.0, 0.98619]]);
+        // The matrix from a real run that measured the panel under the old profile.
+        let bad = Mat3([[0.57352, 0.34209, 0.04729], [-0.09593, 1.04639, 0.02228], [0.00011, 0.06461, 0.92334]]);
+        assert!(check_refinement(&first, &bad).is_err());
+        let nudge = Mat3([[0.97, 0.01, 0.0], [0.005, 0.99, 0.0], [0.0, 0.01, 0.95]]);
+        assert!(check_refinement(&first, &nudge).is_ok());
+    }
 }

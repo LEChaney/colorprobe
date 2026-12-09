@@ -99,6 +99,9 @@ pub struct CheckRun {
     pub waiting: bool,
     /// The display's color mode during the check, if known.
     pub mode: Option<ColorMode>,
+    /// Don't measure until Windows uses this profile (calibration), and give
+    /// up at the deadline.
+    pub wait_profile: Option<(display_calibration::ProfileWait, Instant)>,
 }
 
 /// A measurement run waiting for the user to confirm the spectral correction.
@@ -367,6 +370,9 @@ impl App {
                 self.display_cal = Some(flow);
                 self.display_cal_report = None;
                 self.start_run(RunKind::Calibrate, batch.patches, batch.settle_first, Some(display.mode));
+                if let Some(run) = self.check.as_mut() {
+                    run.wait_profile = batch.wait_for.map(|w| (w, Instant::now() + display_calibration::PROFILE_TIMEOUT));
+                }
             }
             Err(e) => self.error = Some(e),
         }
@@ -387,7 +393,13 @@ Cancelled: the previous profile is the default again.", flow.report()));
         let correction = self.calibration_label();
         let Some(flow) = self.display_cal.as_mut() else { return };
         match flow.advance(&results) {
-            Ok(Some(batch)) => self.start_run(RunKind::Calibrate, batch.patches, batch.settle_first, mode),
+            Ok(Some(batch)) => {
+                let wait = batch.wait_for.clone();
+                self.start_run(RunKind::Calibrate, batch.patches, batch.settle_first, mode);
+                if let Some(run) = self.check.as_mut() {
+                    run.wait_profile = wait.map(|w| (w, Instant::now() + display_calibration::PROFILE_TIMEOUT));
+                }
+            }
             Ok(None) => {
                 let report = format!("Spectral correction: {correction}\n{}", flow.report());
                 if let Some(path) = flow.final_profile_path() {
@@ -471,6 +483,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
             measure_after: Instant::now() + settle,
             waiting: false,
             mode,
+            wait_profile: None,
         });
     }
 
@@ -826,6 +839,27 @@ Cancelled: the previous profile is the default again.", flow.report()));
                 }
             }
         } else if let Some(run) = self.check.as_mut() {
+            if let Some((wait, deadline)) = &run.wait_profile {
+                // Calibration: measure only once Windows uses the new profile.
+                if wait.loaded() {
+                    run.wait_profile = None;
+                    run.measure_after = Instant::now() + display_calibration::PROFILE_SETTLE;
+                } else if Instant::now() > *deadline {
+                    let name = wait.name.clone();
+                    self.check = None;
+                    self.abort_display_calibration();
+                    self.error = Some(format!(
+                        "Windows did not start using {name} within {} s, so the calibration stopped and your \
+                         previous profile is the default again.",
+                        display_calibration::PROFILE_TIMEOUT.as_secs()
+                    ));
+                    return;
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                    return;
+                }
+            }
+            let Some(run) = self.check.as_mut() else { return };
             if !run.waiting && self.pending.is_none() {
                 let now = Instant::now();
                 if now >= run.measure_after {

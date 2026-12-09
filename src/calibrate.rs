@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 
 use colorprobe::color::mhc2_calibration::Targets;
-use colorprobe::display_calibration::Flow;
+use colorprobe::display_calibration::{self, Flow};
 use colorprobe::gui::patch_protocol::Command;
 
 use crate::display_test::Runner;
@@ -19,6 +19,22 @@ pub fn run(ccss: Option<&Path>, targets: Targets, skip_baseline: bool) -> Result
     let (mut flow, mut batch) = Flow::start(&display, targets, skip_baseline).map_err(anyhow::Error::msg)?;
     let result = loop {
         eprintln!("\n{} ({} patches)", batch.title, batch.patches.len());
+        if let Some(wait) = &batch.wait_for {
+            let start = std::time::Instant::now();
+            while !wait.loaded() {
+                if start.elapsed() > display_calibration::PROFILE_TIMEOUT {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            if !wait.loaded() {
+                eprintln!("\nWindows did not start using {} in time.", wait.name);
+                flow.abort();
+                println!("{}", flow.report());
+                runner.window.send(&Command::Quit);
+                anyhow::bail!("Windows did not load the new profile; nothing was changed");
+            }
+        }
         std::thread::sleep(batch.settle_first);
         let readings: Result<Vec<_>> =
             batch.patches.iter().map(|(label, color)| runner.show_and_measure(label, *color)).collect();

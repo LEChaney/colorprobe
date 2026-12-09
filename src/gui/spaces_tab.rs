@@ -110,7 +110,7 @@ fn view(ui: &mut Ui, s: &mut SpacesState, panel_space: Option<RgbSpace>) {
     let (response, painter) = ui.allocate_painter(size, Sense::drag());
     if response.dragged() {
         let d = response.drag_delta();
-        s.camera.yaw += d.x * 0.01;
+        s.camera.yaw -= d.x * 0.01;
         s.camera.pitch = (s.camera.pitch + d.y * 0.01).clamp(-1.5, 1.5);
     }
     if response.hovered() {

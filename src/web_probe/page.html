@@ -54,11 +54,14 @@ function report() {
   fetch("/info", { method: "POST", body: JSON.stringify(capabilities()) }).catch(() => {});
 }
 
+// Wait for a few frames to be drawn. Hidden tabs stop drawing frames, so
+// give up waiting after half a second rather than hang.
 function frames(n) {
-  return new Promise((resolve) => {
+  const drawn = new Promise((resolve) => {
     const step = () => (n-- <= 0 ? resolve() : requestAnimationFrame(step));
     requestAnimationFrame(step);
   });
+  return Promise.race([drawn, new Promise((resolve) => setTimeout(resolve, 500))]);
 }
 
 async function apply(s) {

@@ -1,7 +1,7 @@
 //! Writing an ICC display profile with a Windows `MHC2` calibration tag.
 //!
 //! The layout follows the profiles Windows' own HDR Calibration app writes:
-//! ICC version 4.4, a display ("mntr") class, an identity `chad`, and the
+//! ICC version 4.3, a display ("mntr") class, an identity `chad`, and the
 //! primaries and white stored as they really are (not adapted to D50).
 //! Windows reads the chromaticities of `rXYZ`, `gXYZ`, `bXYZ` and `wtpt`,
 //! the peak luminance from `lumi`, and everything in the `MHC2` tag:
@@ -87,7 +87,7 @@ impl DisplayProfile {
         let mut out = Vec::with_capacity(size);
         out.extend_from_slice(&(size as u32).to_be_bytes()); // profile size
         out.extend_from_slice(b"\0\0\0\0"); // preferred CMM: none
-        out.extend_from_slice(&[4, 0x40, 0, 0]); // version 4.4
+        out.extend_from_slice(&[4, 0x30, 0, 0]); // version 4.3 (ICC.1:2010, the newest version Windows lists)
         out.extend_from_slice(b"mntr"); // display device
         out.extend_from_slice(b"RGB ");
         out.extend_from_slice(b"XYZ ");

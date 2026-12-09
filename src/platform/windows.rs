@@ -426,6 +426,19 @@ pub fn add_default_profile_for(device_name: &str, name: &str, hdr: bool) -> Resu
     Ok(())
 }
 
+/// Make an already associated profile the default for one color mode list
+/// (`extended`: the advanced color list) without adding it.
+pub fn set_default_association(device_name: &str, name: &str, extended: bool) -> Result<(), String> {
+    use windows::Win32::UI::ColorSystem::{CPST_EXTENDED_DISPLAY_COLOR_MODE, ColorProfileSetDisplayDefaultAssociation};
+    let path = path_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?;
+    let subtype = if extended { CPST_EXTENDED_DISPLAY_COLOR_MODE } else { CPST_STANDARD_DISPLAY_COLOR_MODE };
+    // SAFETY: plain call with valid arguments.
+    unsafe {
+        ColorProfileSetDisplayDefaultAssociation(scope_of(&path), &HSTRING::from(name), CPT_ICC, subtype, path.targetInfo.adapterId, path.sourceInfo.id)
+    }
+    .map_err(|e| format!("could not make {name} the default: {e}"))
+}
+
 /// Remove one SDR or HDR association.
 pub fn remove_profile_for(device_name: &str, name: &str, hdr: bool) -> Result<(), String> {
     let path = path_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?;

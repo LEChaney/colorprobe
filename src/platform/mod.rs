@@ -293,6 +293,20 @@ pub fn add_default_profile_for(device_name: &str, name: &str, hdr: bool) -> Resu
     }
 }
 
+/// Make an associated profile the default of the standard (SDR) or the
+/// extended (advanced color) list.
+pub fn set_default_association(device_name: &str, name: &str, extended: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::set_default_association(device_name, name, extended)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_name, name, extended);
+        Err("only supported on Windows".into())
+    }
+}
+
 /// Remove one SDR or HDR profile association.
 pub fn remove_profile_for(device_name: &str, name: &str, hdr: bool) -> Result<(), String> {
     #[cfg(windows)]

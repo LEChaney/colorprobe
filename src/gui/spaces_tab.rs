@@ -77,7 +77,7 @@ fn controls(ui: &mut Ui, s: &mut SpacesState, have_panel: bool) {
 
     ui.separator();
     ui.heading("Chromatic adaptation");
-    ui.label("Restate the gamuts as an eye adapted to D50 would see them, the way every ICC profile stores colors.");
+    ui.label("Restate every color (spectrum, gamuts, white) as an eye adapted to D50 would see it, the way every ICC profile stores colors.");
     egui::ComboBox::from_id_salt("adapt_method")
         .selected_text(s.method.label())
         .show_ui(ui, |ui| {

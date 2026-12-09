@@ -91,6 +91,12 @@ pub fn build(options: &SceneOptions, observer: &Observer) -> Scene {
     let mut lines = Vec::new();
     let mut markers = Vec::new();
 
+    // Adaptation as a matrix blended from "nothing" to "fully adapted". It
+    // applies to every color alike: the spectrum, the gamuts and the white.
+    let full = options.method.matrix(D65.to_xyz(1.0), D50.to_xyz(1.0));
+    let adapt = |v: [f64; 3]| lerp3(v, full.apply(v), options.adapt);
+    let adapting = options.adapt > 0.0;
+
     if options.show_locus {
         // Monochromatic light of equal power, wavelength by wavelength: the
         // color matching functions as a curve. Every visible color is a
@@ -100,26 +106,26 @@ pub fn build(options: &SceneOptions, observer: &Observer) -> Scene {
         let nms: Vec<f64> = (380..=700).step_by(2).map(f64::from).collect();
         for pair in nms.windows(2) {
             let (a, b) = (at(pair[0]), at(pair[1]));
-            lines.push(Line { points: vec![a, b], color: swatch(a), width: 2.5 });
+            if adapting {
+                lines.push(Line { points: vec![a, b], color: swatch(a).gamma_multiply(0.25), width: 1.0 });
+            }
+            lines.push(Line { points: vec![adapt(a), adapt(b)], color: swatch(a), width: 2.5 });
         }
         for nm in (400..=680).step_by(20) {
             let p = at(f64::from(nm));
-            let ray = [1e-4, 0.5, 1.0].map(|t| p.map(|v| v * t)).to_vec();
+            let ray = [1e-4, 0.5, 1.0].map(|t| adapt(p.map(|v| v * t))).to_vec();
             lines.push(Line { points: ray, color: swatch(p).gamma_multiply(0.35), width: 1.0 });
-            markers.push(Marker { xyz: p, label: format!("{nm}"), color: swatch(p), label_left: false });
+            markers.push(Marker { xyz: adapt(p), label: format!("{nm}"), color: swatch(p), label_left: false });
         }
         // The purples: mixes of the two ends of the spectrum.
-        let purple: Vec<[f64; 3]> = (0..=16).map(|i| lerp3(at(380.0), at(700.0), f64::from(i) / 16.0)).collect();
+        let purple: Vec<[f64; 3]> =
+            (0..=16).map(|i| adapt(lerp3(at(380.0), at(700.0), f64::from(i) / 16.0))).collect();
         lines.push(Line { points: purple, color: Color32::from_rgb(170, 60, 200), width: 1.5 });
     }
 
-    // Adaptation as a matrix blended from "nothing" to "fully adapted".
-    let full = options.method.matrix(D65.to_xyz(1.0), D50.to_xyz(1.0));
-    let adapt = |v: [f64; 3]| lerp3(v, full.apply(v), options.adapt);
-
     for (space, color) in &options.gamuts {
         // While adapting, keep a faint copy where the gamut started.
-        if options.adapt > 0.0 {
+        if adapting {
             for edge in cube_edges(space) {
                 lines.push(Line { points: edge, color: color.gamma_multiply(0.25), width: 1.0 });
             }

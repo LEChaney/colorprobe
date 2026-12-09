@@ -68,6 +68,25 @@ impl Method {
         }
     }
 
+    /// The von Kries gains of each channel for an eye adapted to `white`,
+    /// relative to an eye adapted to equal-energy white (E = 1, 1, 1). Each
+    /// gain is 1 ÷ that channel's response to the white, so whatever the eye
+    /// is adapted to gives equal signals in all three channels.
+    pub fn gains(self, white: Xyz) -> [f64; 3] {
+        let m = self.cone_matrix();
+        let (w, e) = (m.apply(white.to_array()), m.apply(super::temperature::E.to_xyz(1.0).to_array()));
+        [e[0] / w[0], e[1] / w[1], e[2] / w[2]]
+    }
+
+    /// Names of the channels the scaling happens in.
+    pub fn channels(self) -> [&'static str; 3] {
+        match self {
+            Method::Bradford => ["ρ", "γ", "β"],
+            Method::VonKries => ["L", "M", "S"],
+            Method::XyzScaling => ["X", "Y", "Z"],
+        }
+    }
+
     /// The single 3×3 matrix that adapts XYZ seen under `from` white to how
     /// it would look under `to` white.
     pub fn matrix(self, from: Xyz, to: Xyz) -> Mat3 {
@@ -146,6 +165,17 @@ mod tests {
             for (g, w) in got.iter().zip(to.to_array()) {
                 assert!((g - w).abs() < 1e-9, "{m:?}");
             }
+        }
+    }
+
+    #[test]
+    fn gains_are_one_for_equal_energy_and_boost_blue_for_warm_light() {
+        use crate::color::temperature::{E, ILLUMINANT_A};
+        for m in Method::ALL {
+            for g in m.gains(E.to_xyz(1.0)) {
+                assert!((g - 1.0).abs() < 1e-9);
+            }
+            assert!(m.gains(ILLUMINANT_A.to_xyz(1.0))[2] > 2.0, "{m:?}");
         }
     }
 

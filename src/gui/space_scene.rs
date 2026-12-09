@@ -11,7 +11,7 @@ use crate::color::adaptation::{CIE_RGB, Coordinates, Method};
 use crate::color::matrix::Mat3;
 use crate::color::observer::Observer;
 use crate::color::rgb_space::RgbSpace;
-use crate::color::temperature::{D50, D65};
+use crate::color::temperature::{D50, D65, E};
 use crate::color::xyz::Xy;
 
 /// A polyline in XYZ.
@@ -39,8 +39,10 @@ pub struct SceneOptions {
     /// Gamut solids to draw.
     pub gamuts: Vec<Gamut>,
     pub method: Method,
-    /// 0 = as measured under D65, 1 = fully adapted to D50.
-    pub adapt: f64,
+    /// The white the viewer is adapted to. Every light is redrawn as the
+    /// light an eye adapted to equal-energy white (E) would need to see the
+    /// same color. `None` or E: nothing moves.
+    pub viewer_white: Option<Xy>,
 }
 
 /// An RGB cube to draw: where its corners land in XYZ, and how to color it.
@@ -116,11 +118,12 @@ pub fn build(options: &SceneOptions, observer: &Observer) -> Scene {
     let mut lines = Vec::new();
     let mut markers = Vec::new();
 
-    // Adaptation as a matrix blended from "nothing" to "fully adapted". It
-    // applies to every color alike: the spectrum, the gamuts and the white.
-    let full = options.method.matrix(D65.to_xyz(1.0), D50.to_xyz(1.0));
-    let adapt = |v: [f64; 3]| lerp3(v, full.apply(v), options.adapt);
-    let adapting = options.adapt > 0.0;
+    // Adaptation as one matrix from the viewer's white to E. It applies to
+    // every color alike: the spectrum, the gamuts and the whites.
+    let white = options.viewer_white.unwrap_or(E);
+    let matrix = options.method.matrix(white.to_xyz(1.0), E.to_xyz(1.0));
+    let adapt = |v: [f64; 3]| matrix.apply(v);
+    let adapting = (white.x - E.x).abs() > 1e-6 || (white.y - E.y).abs() > 1e-6;
 
     if options.show_locus {
         // Monochromatic light of equal power, wavelength by wavelength: the
@@ -166,18 +169,37 @@ pub fn build(options: &SceneOptions, observer: &Observer) -> Scene {
             }
         }
     }
-    markers.push(Marker {
-        xyz: adapt(D65.to_xyz(1.0).to_array()),
-        label: if options.adapt > 0.0 { "D65 white (adapting)".into() } else { "D65 white".into() },
-        color: Color32::WHITE,
-        label_left: false,
-    });
-    markers.push(Marker {
-        xyz: D50.to_xyz(1.0).to_array(),
-        label: "D50 white".into(),
-        color: Color32::from_rgb(255, 214, 160),
-        label_left: true,
-    });
+    let whites = [
+        (D65, "D65", Color32::WHITE, false),
+        (D50, "D50", Color32::from_rgb(255, 214, 160), true),
+        (E, "E (equal energy)", Color32::from_rgb(200, 200, 200), false),
+    ];
+    let mut white_markers: Vec<Marker> = whites
+        .into_iter()
+        .map(|(xy, name, color, label_left)| Marker {
+            xyz: adapt(xy.to_xyz(1.0).to_array()),
+            label: name.into(),
+            color,
+            label_left,
+        })
+        .collect();
+    if adapting {
+        // The viewer's own white lands on E: it looks neutral to them.
+        white_markers.push(Marker {
+            xyz: adapt(white.to_xyz(1.0).to_array()),
+            label: "viewer's white, looks neutral".into(),
+            color: Color32::from_rgb(120, 230, 255),
+            label_left: false,
+        });
+    }
+    // Whites that land on the same spot share one marker and one label.
+    for m in white_markers {
+        let same = |o: &Marker| (0..3).all(|i| (o.xyz[i] - m.xyz[i]).abs() < 1e-6);
+        match markers.iter_mut().find(|o| same(o)) {
+            Some(o) => o.label = format!("{} = {}", o.label, m.label),
+            None => markers.push(m),
+        }
+    }
 
     Scene { lines, markers }
 }
@@ -278,7 +300,7 @@ mod tests {
             show_locus: true,
             gamuts: vec![Gamut::of(&RgbSpace::srgb(), Color32::WHITE)],
             method: Method::Bradford,
-            adapt: 0.0,
+            viewer_white: None,
         }
     }
 
@@ -296,14 +318,14 @@ mod tests {
     }
 
     #[test]
-    fn full_adaptation_moves_d65_onto_d50() {
+    fn the_viewers_white_lands_on_equal_energy() {
         let mut o = options(Coordinates::Xyz, 1.0);
-        o.adapt = 1.0;
+        o.viewer_white = Some(D50);
         let s = build(&o, &Observer::cie1931());
-        let d65 = s.markers.iter().find(|m| m.label.starts_with("D65")).unwrap().xyz;
-        let d50 = D50.to_xyz(1.0).to_array();
+        let d50 = s.markers.iter().find(|m| m.label.contains("D50")).unwrap().xyz;
+        let e = E.to_xyz(1.0).to_array();
         for i in 0..3 {
-            assert!((d65[i] - d50[i]).abs() < 1e-9);
+            assert!((d50[i] - e[i]).abs() < 1e-9);
         }
     }
 }

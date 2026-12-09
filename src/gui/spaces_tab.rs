@@ -7,11 +7,46 @@ use egui::{Align2, Color32, FontId, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use crate::color::adaptation::{Coordinates, Method};
 use crate::color::observer::Observer;
 use crate::color::rgb_space::RgbSpace;
-use crate::color::temperature::{D50, D65};
+use crate::color::temperature::{D50, D65, E, ILLUMINANT_A, daylight_xy};
+use crate::color::xyz::Xy;
 use crate::explain::{color_source, spaces};
 
 use super::app::App;
 use super::space_scene::{self, Camera, Gamut, Projector, SceneOptions};
+
+/// The white the viewer is adapted to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Viewer {
+    E,
+    D65,
+    D50,
+    A,
+    Daylight,
+}
+
+impl Viewer {
+    const ALL: [Viewer; 5] = [Viewer::E, Viewer::D65, Viewer::D50, Viewer::A, Viewer::Daylight];
+
+    fn label(self) -> &'static str {
+        match self {
+            Viewer::E => "E, equal energy (reference)",
+            Viewer::D65 => "D65 daylight (sRGB white)",
+            Viewer::D50 => "D50 daylight (ICC reference)",
+            Viewer::A => "A, incandescent bulb",
+            Viewer::Daylight => "Daylight at any temperature",
+        }
+    }
+
+    fn white(self, daylight_k: f64) -> Xy {
+        match self {
+            Viewer::E => E,
+            Viewer::D65 => D65,
+            Viewer::D50 => D50,
+            Viewer::A => ILLUMINANT_A,
+            Viewer::Daylight => daylight_xy(daylight_k),
+        }
+    }
+}
 
 /// The tab's settings, kept between frames.
 pub struct SpacesState {
@@ -25,7 +60,9 @@ pub struct SpacesState {
     pub show_cie_rgb: bool,
     pub show_xyz: bool,
     pub method: Method,
-    pub adapt: f64,
+    pub viewer: Viewer,
+    /// Color temperature for `Viewer::Daylight`.
+    pub daylight_k: f64,
     pub camera: Camera,
 }
 
@@ -42,7 +79,8 @@ impl Default for SpacesState {
             show_cie_rgb: false,
             show_xyz: false,
             method: Method::Bradford,
-            adapt: 0.0,
+            viewer: Viewer::E,
+            daylight_k: 6504.0,
             camera: Camera::default(),
         }
     }
@@ -92,7 +130,18 @@ fn controls(ui: &mut Ui, s: &mut SpacesState, have_panel: bool) {
 
     ui.separator();
     ui.heading("Chromatic adaptation");
-    ui.label("Restate every color (spectrum, gamuts, white) as an eye adapted to D50 would see it, the way every ICC profile stores colors.");
+    ui.label(
+        "Pick the white the viewer is adapted to. Every light is redrawn as the light an eye \
+         adapted to equal-energy white (E) would need to see the same color. Adapted to E, \
+         nothing moves; adapted to anything else, the viewer's white lands on E (it looks \
+         neutral to them) and every other color moves with it.",
+    );
+    for v in Viewer::ALL {
+        ui.radio_value(&mut s.viewer, v, v.label());
+    }
+    if s.viewer == Viewer::Daylight {
+        ui.add(egui::Slider::new(&mut s.daylight_k, 4000.0..=25000.0).logarithmic(true).suffix(" K"));
+    }
     egui::ComboBox::from_id_salt("adapt_method")
         .selected_text(s.method.label())
         .show_ui(ui, |ui| {
@@ -100,10 +149,22 @@ fn controls(ui: &mut Ui, s: &mut SpacesState, have_panel: bool) {
                 ui.selectable_value(&mut s.method, m, m.label());
             }
         });
-    ui.add(egui::Slider::new(&mut s.adapt, 0.0..=1.0).text("viewer adapted to D65 → D50"));
     ui.label(RichText::new(spaces::method(s.method)).small());
-    let m = s.method.matrix(D65.to_xyz(1.0), D50.to_xyz(1.0));
-    ui.label(RichText::new("The whole adaptation as one XYZ matrix:").small());
+    let white = s.viewer.white(s.daylight_k).to_xyz(1.0);
+    let gains = s.method.gains(white);
+    ui.label(RichText::new("The eye's gain on each channel, relative to E:").small());
+    egui::Grid::new("adapt_gains").show(ui, |ui| {
+        for name in s.method.channels() {
+            ui.monospace(name);
+        }
+        ui.end_row();
+        for g in gains {
+            ui.monospace(format!("{g:.3}"));
+        }
+        ui.end_row();
+    });
+    let m = s.method.matrix(white, E.to_xyz(1.0));
+    ui.label(RichText::new("The same thing as one XYZ matrix:").small());
     egui::Grid::new("adapt_matrix").show(ui, |ui| {
         for row in m.0 {
             for v in row {
@@ -172,7 +233,7 @@ fn view(ui: &mut Ui, s: &mut SpacesState, panel_space: Option<RgbSpace>) {
         show_locus: s.show_locus,
         gamuts,
         method: s.method,
-        adapt: s.adapt,
+        viewer_white: Some(s.viewer.white(s.daylight_k)),
     };
     let scene = space_scene::build(&options, &Observer::cie1931());
 
@@ -212,10 +273,10 @@ fn view(ui: &mut Ui, s: &mut SpacesState, panel_space: Option<RgbSpace>) {
         painter.text(p + offset, align, &m.label, FontId::proportional(11.0), m.color);
     }
     let legend = format!(
-        "{}  ·  morph {:.0}%  ·  adaptation {:.0}% ({})",
+        "{}  ·  morph {:.0}%  ·  viewer adapted to {} ({})",
         if s.morph == 0.0 { "XYZ" } else { s.coordinates.label() },
         s.morph * 100.0,
-        s.adapt * 100.0,
+        if s.viewer == Viewer::Daylight { format!("daylight {:.0} K", s.daylight_k) } else { s.viewer.label().to_owned() },
         s.method.label()
     );
     painter.text(

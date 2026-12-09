@@ -48,17 +48,18 @@ pub fn coordinates(c: Coordinates) -> &'static str {
 pub fn method(m: Method) -> &'static str {
     match m {
         Method::Bradford => {
-            "Converts to Bradford's sharpened cones, scales each channel by D50 ÷ D65, converts back. \
-             View it in Bradford coordinates and the box only stretches along the axes; view it in \
-             XYZ and the same operation shears it."
+            "Converts to Bradford's sharpened cones, multiplies each channel by its gain, converts \
+             back. View it in Bradford coordinates and everything only stretches along the axes; \
+             view it in XYZ and the same operation shears it. ICC profiles use this to restate \
+             colors for a D50-adapted eye."
         }
         Method::VonKries => {
             "The same recipe with real cone responses. Close to Bradford, slightly worse at predicting \
              what people actually see."
         }
         Method::XyzScaling => {
-            "Scales X, Y and Z directly. White still lands on D50, but because X mixes the cones \
-             together, saturated colors go to the wrong places. Compare the box with Bradford's."
+            "Scales X, Y and Z directly. The viewer's white still lands on E, but because X mixes \
+             the cones together, saturated colors go to the wrong places. Compare with Bradford."
         }
     }
 }

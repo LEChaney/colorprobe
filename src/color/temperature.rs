@@ -25,6 +25,10 @@ use super::xyz::{Uv, Xy};
 pub const D65: Xy = Xy::new(0.3127, 0.3290);
 /// D50, the white point of print workflows and ICC profile connection space.
 pub const D50: Xy = Xy::new(0.3457, 0.3585);
+/// Equal-energy white: the same power at every wavelength. X = Y = Z.
+pub const E: Xy = Xy::new(1.0 / 3.0, 1.0 / 3.0);
+/// CIE illuminant A: a 2856 K incandescent lamp.
+pub const ILLUMINANT_A: Xy = Xy::new(0.44757, 0.40745);
 /// The DCI-P3 cinema projector white (greenish, not a daylight).
 pub const DCI_WHITE: Xy = Xy::new(0.314, 0.351);
 

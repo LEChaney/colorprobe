@@ -56,6 +56,12 @@ Display Pro HL on Windows 11.
   frequencies, the calibration matrix and this unit's factory-measured sensor
   curves next to the human eye's curves. The gap between the two is the reason
   spectral corrections exist.
+* **See color spaces in 3D.** The Color spaces tab shows the visible colors
+  (the spectrum as rays from black), the sRGB, P3, Rec.2020 and your
+  measured panel gamuts, and the D65 and D50 whites in XYZ, xyY, CIE 1931 RGB,
+  cone (LMS) or Bradford coordinates. One slider morphs XYZ into the chosen
+  space; another applies a D65 to D50 chromatic adaptation (Bradford, von
+  Kries or plain XYZ scaling), as ICC profiles do.
 * **Learn.** Short articles on why displays have different reds, what a white
   point is (D65 vs D50 vs "equal energy"), transfer functions, and CCSS / CCMX
   corrections.

@@ -284,14 +284,7 @@ fn mhc2_tag(d: &[u8]) -> Option<Mhc2> {
 
 /// The Bradford chromatic adaptation matrix from white `from` to white `to`.
 fn bradford(from: Xyz, to: Xyz) -> Mat3 {
-    let m = Mat3([
-        [0.8951, 0.2664, -0.1614],
-        [-0.7502, 1.7135, 0.0367],
-        [0.0389, -0.0685, 1.0296],
-    ]);
-    let (a, b) = (m.apply(from.to_array()), m.apply(to.to_array()));
-    let scale = Mat3::diagonal([b[0] / a[0], b[1] / a[1], b[2] / a[2]]);
-    m.inverse().expect("Bradford matrix is invertible") * scale * m
+    super::adaptation::Method::Bradford.matrix(from, to)
 }
 
 #[cfg(test)]

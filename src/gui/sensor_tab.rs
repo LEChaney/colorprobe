@@ -183,7 +183,7 @@ fn spectrum_viewer(app: &mut App, ui: &mut Ui) {
         ccss.spectra.iter().zip(&colors).map(|(s, c)| (s, *c, false)).collect();
     curve_plot(ui, &series);
     ui.small(
-        "Each spectrum is drawn in its own color (the color it would appear) and scaled to peak          1. Spectra that look alike at a glance can still differ where the instrument's sensors          and your eye disagree; that is what the Display check's fingerprint test probes.",
+        "Each spectrum is drawn in its own color (the color it would appear) and scaled to peak 1. Spectra that look alike at a glance can still differ where the instrument's sensors and your eye disagree; that is what the Display check's fingerprint test probes.",
     );
 }
 

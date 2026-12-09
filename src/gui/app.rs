@@ -40,6 +40,7 @@ pub enum Tab {
     Probe,
     DisplayCheck,
     Sensor,
+    Spaces,
     Learn,
 }
 
@@ -141,6 +142,7 @@ pub struct App {
     pub profile_comparison: Option<(SpaceResult, SpaceResult)>,
 
     pub learn_topic: usize,
+    pub spaces: super::spaces_tab::SpacesState,
 
     tour: Option<Tour>,
     /// Result message of the last "Save screenshot", set by egui's callback.
@@ -202,6 +204,7 @@ impl App {
             color_sources: None,
             profile_comparison: None,
             learn_topic: 0,
+            spaces: Default::default(),
             tour,
             screenshot_status: Default::default(),
             info: None,
@@ -571,6 +574,7 @@ impl App {
                 (Tab::Probe, "Probe"),
                 (Tab::DisplayCheck, "Display check"),
                 (Tab::Sensor, "Sensor"),
+                (Tab::Spaces, "Color spaces"),
                 (Tab::Learn, "Learn"),
             ] {
                 ui.selectable_value(&mut self.tab, tab, label);
@@ -662,6 +666,7 @@ impl eframe::App for App {
             Tab::Probe => super::probe_tab::show(self, ui),
             Tab::DisplayCheck => super::check_tab::show(self, ui),
             Tab::Sensor => super::sensor_tab::show(self, ui),
+            Tab::Spaces => super::spaces_tab::show(self, ui),
             Tab::Learn => super::learn_tab::show(self, ui),
         }
     }

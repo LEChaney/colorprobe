@@ -19,6 +19,8 @@ pub mod patch_window;
 pub mod probe_tab;
 pub mod screenshot;
 pub mod sensor_tab;
+pub mod space_scene;
+pub mod spaces_tab;
 pub mod worker;
 
 /// Open the main window and run until it is closed.

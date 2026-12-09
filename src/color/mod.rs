@@ -14,6 +14,7 @@
 //! * [`icc`] — the parts of an ICC display profile Windows uses (primaries, vcgt, MHC2).
 //! * [`calibration`] — the sensor-to-XYZ matrix and why it depends on the display.
 
+pub mod adaptation;
 pub mod calibration;
 pub mod ccss;
 pub mod ccss_match;

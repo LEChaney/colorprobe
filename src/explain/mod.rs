@@ -10,4 +10,5 @@ pub mod accuracy;
 pub mod color_source;
 pub mod display_check;
 pub mod reading;
+pub mod spaces;
 pub mod topics;

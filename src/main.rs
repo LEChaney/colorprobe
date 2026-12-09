@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 
 mod calibrate;
 mod display_test;
+mod web_test;
 
 use colorprobe::device::measure::MeasureSettings;
 use colorprobe::color::patch_color::PatchColor;
@@ -92,6 +93,28 @@ enum Command {
         /// Colors separated by semicolons.
         colors: String,
     },
+    /// Serve a patch page on the network and measure any device whose
+    /// browser opens it: SDR tone curve, gamut, HDR (PQ) luminance.
+    WebProbe {
+        #[arg(long)]
+        ccss: Option<PathBuf>,
+        #[arg(long, default_value_t = 8723)]
+        port: u16,
+        /// Address to listen on: 0.0.0.0 = reachable from the network,
+        /// 127.0.0.1 = this PC only.
+        #[arg(long, default_value = "0.0.0.0")]
+        bind: String,
+        /// Comma-separated: sdr, gamut, hdr, images.
+        #[arg(long, default_value = "sdr,gamut,hdr")]
+        suites: String,
+        /// Patch size as a fraction of the screen (OLEDs dim large bright areas).
+        #[arg(long, default_value_t = 0.1)]
+        area: f64,
+        /// Wait after each patch is drawn before measuring, in ms (HDR
+        /// brightness can ramp in over a second on some devices).
+        #[arg(long, default_value_t = 1500)]
+        settle_ms: u64,
+    },
     /// Calibrate the display under the patch window and install an MHC2
     /// profile for it (SDR with Auto Color Management on). Changes the
     /// display's default color profile; the previous one stays associated.
@@ -143,6 +166,10 @@ fn main() -> Result<()> {
         }
         Command::PatchWindow => colorprobe::gui::patch_window::run(),
         Command::Profile { file } => show_profile(&file),
+        Command::WebProbe { ccss, port, bind, suites, area, settle_ms } => {
+            let suites = web_test::parse_suites(&suites).map_err(anyhow::Error::msg)?;
+            web_test::run(ccss.as_deref(), &bind, port, &suites, area, settle_ms)
+        }
         Command::Calibrate { ccss, white, tone, skip_baseline } => {
             let white = match white.to_ascii_lowercase().as_str() {
                 "d65" => WhiteTarget::D65,

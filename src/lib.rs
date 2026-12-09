@@ -12,6 +12,7 @@
 //! * [`session`] — glue: an unlocked instrument plus the active calibration.
 //! * [`platform`] — what the OS does to colors (Windows color modes).
 //! * [`gui`] — the desktop interface.
+//! * [`web_probe`] — a patch page served to any browser, to measure other devices.
 
 pub mod color;
 pub mod device;
@@ -19,3 +20,4 @@ pub mod explain;
 pub mod gui;
 pub mod platform;
 pub mod session;
+pub mod web_probe;

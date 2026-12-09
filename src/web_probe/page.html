@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="color-scheme" content="dark">
+<title>colorprobe patch</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #patch { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #000; }
+  #patch img { display: none; width: 100%; height: 100%; image-rendering: pixelated; }
+  #info { position: fixed; left: 8px; top: 8px; right: 8px; font: 14px/1.4 system-ui, sans-serif;
+          color: #888; background: rgba(0,0,0,0.75); padding: 10px; border-radius: 6px; }
+  #info.hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="patch"><img id="img" alt=""></div>
+<div id="info">
+  <b>colorprobe</b> patch page. <span id="status">Connecting…</span><br>
+  Turn off auto-brightness, Night Shift / True Tone / night light and auto-lock, and put the colorimeter
+  flat on the middle of the screen. Tap anywhere to hide or show this text; tap twice for full screen
+  where the browser allows it.
+</div>
+<script>
+"use strict";
+const patch = document.getElementById("patch");
+const img = document.getElementById("img");
+const info = document.getElementById("info");
+const status = document.getElementById("status");
+let seq = -1;
+
+function capabilities() {
+  const mq = (q) => matchMedia(q).matches;
+  const css = (c) => (window.CSS && CSS.supports("color", c)) || false;
+  return {
+    userAgent: navigator.userAgent,
+    screen: screen.width + "x" + screen.height,
+    viewport: innerWidth + "x" + innerHeight,
+    devicePixelRatio: devicePixelRatio,
+    colorDepth: screen.colorDepth,
+    gamutSrgb: mq("(color-gamut: srgb)"),
+    gamutP3: mq("(color-gamut: p3)"),
+    gamutRec2020: mq("(color-gamut: rec2020)"),
+    dynamicRangeHigh: mq("(dynamic-range: high)"),
+    videoDynamicRangeHigh: mq("(video-dynamic-range: high)"),
+    cssDisplayP3: css("color(display-p3 1 0 0)"),
+    cssRec2020: css("color(rec2020 1 0 0)"),
+  };
+}
+
+function report() {
+  fetch("/info", { method: "POST", body: JSON.stringify(capabilities()) }).catch(() => {});
+}
+
+function frames(n) {
+  return new Promise((resolve) => {
+    const step = () => (n-- <= 0 ? resolve() : requestAnimationFrame(step));
+    requestAnimationFrame(step);
+  });
+}
+
+async function apply(s) {
+  const side = Math.sqrt(s.area || 1) * 100;
+  patch.style.width = side + "vw";
+  patch.style.height = side + "vh";
+  if (s.kind === "css") {
+    img.style.display = "none";
+    patch.style.background = s.css;
+  } else if (s.kind === "img") {
+    patch.style.background = "#000";
+    img.src = s.src;
+    try { await img.decode(); } catch (e) { /* show whatever loaded */ }
+    img.style.display = "block";
+  } else {
+    img.style.display = "none";
+    patch.style.background = "#000";
+  }
+  await frames(3);
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/state", { cache: "no-store" });
+    const s = await r.json();
+    status.textContent = "Connected.";
+    if (s.seq !== seq) {
+      await apply(s);
+      seq = s.seq;
+      if (s.kind !== "none") info.classList.add("hidden");
+      await fetch("/shown?seq=" + s.seq, { method: "POST" });
+    }
+  } catch (e) {
+    status.textContent = "Lost the connection to colorprobe; retrying…";
+  }
+  setTimeout(poll, 150);
+}
+
+document.addEventListener("click", () => info.classList.toggle("hidden"));
+document.addEventListener("dblclick", () => {
+  const el = document.documentElement;
+  (el.requestFullscreen || el.webkitRequestFullscreen || (() => {})).call(el);
+});
+addEventListener("resize", report);
+report();
+poll();
+</script>
+</body>
+</html>

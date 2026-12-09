@@ -242,6 +242,12 @@ impl Flow {
             let _ = platform::remove_profile(&self.device, &name);
             let _ = platform::uninstall_profile(&name);
         }
+        if let Err(e) = reload_color_pipeline(&self.device) {
+            let _ = writeln!(
+                self.report,
+                "Could not make Windows reload the profile ({e}): switch Auto Color Management off and on in Settings → Display."
+            );
+        }
         self.phase = Phase::Done;
     }
 
@@ -307,9 +313,24 @@ impl Flow {
         platform::install_profile(&path)?;
         self.installed.push(name.to_owned());
         platform::add_default_profile(&self.device, name)?;
+        reload_color_pipeline(&self.device)?;
         let red = profile.red.xy().ok_or("the profile's red primary has no chromaticity")?;
         Ok(ProfileWait { device: self.device.clone(), name: name.to_owned(), red })
     }
+}
+
+/// Make Windows actually start using a newly associated profile.
+///
+/// Changing the default profile updates what Windows *reports* at once (DXGI
+/// and Settings), but on some systems the color pipeline keeps the previous
+/// profile's matrix and curves until the display is reconfigured. Switching
+/// Auto Color Management off and back on forces that reload.
+fn reload_color_pipeline(device: &str) -> Result<(), String> {
+    platform::set_auto_color_management(device, false)?;
+    std::thread::sleep(Duration::from_millis(1500));
+    platform::set_auto_color_management(device, true)?;
+    std::thread::sleep(Duration::from_millis(1500));
+    Ok(())
 }
 
 /// "gamma 2.2, D65 white" and the like.

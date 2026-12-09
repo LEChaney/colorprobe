@@ -226,10 +226,23 @@ fn hdr_report(readings: &[Xyz]) -> String {
     }
     let _ = writeln!(
         s,
-        "  Peak: {:.0} cd/m². Follows PQ (±10%) up to: {}.",
+        "  Peak: {:.0} cd/m², {:.1}× SDR white. Follows absolute PQ (±10%) up to: {}.",
         sum.peak,
-        sum.tracks_to.map_or("not even 1 cd/m²".into(), |v| format!("{v:.0} cd/m²"))
+        sum.headroom,
+        sum.tracks_to.map_or("not even 5 cd/m²".into(), |v| format!("{v:.0} cd/m²"))
     );
+    if (sum.scale - 1.0).abs() > 0.15 {
+        let _ = writeln!(
+            s,
+            "  Relative, not absolute: HDR comes out ×{:.2} of what PQ asks (203 cd/m², HDR's reference white, shows \
+             at {:.0} cd/m²; SDR white is {:.0}). The device scales HDR with its brightness setting. Follows the \
+             scaled curve (±10%) up to: {}.",
+            sum.scale,
+            203.0 * sum.scale,
+            sdr_white.y,
+            sum.tracks_scaled_to.map_or("—".into(), |v| format!("{v:.0} cd/m²"))
+        );
+    }
     if !sum.hdr_active {
         s.push_str("  Nothing got brighter than SDR white: this browser or display showed the HDR images as SDR.\n");
     }

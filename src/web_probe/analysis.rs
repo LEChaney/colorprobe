@@ -82,19 +82,44 @@ pub struct PqSummary {
     /// Does anything get brighter than SDR white? If not, the browser or
     /// display is showing HDR images as SDR.
     pub hdr_active: bool,
+    /// Measured ÷ requested, typical over 25–203 cd/m². 1 means absolute
+    /// PQ; less means the device scales HDR to its current brightness.
+    pub scale: f64,
+    /// Highest requested level up to which every step (from 5 cd/m²) is
+    /// within ±10% of the *scaled* request.
+    pub tracks_scaled_to: Option<f64>,
+    /// Peak ÷ SDR white: how many times brighter than SDR white HDR gets.
+    pub headroom: f64,
 }
 
 pub fn summarize_pq(steps: &[PqStep], sdr_white: f64) -> PqSummary {
     let peak = steps.iter().map(|s| s.measured).fold(0.0, f64::max);
-    let mut tracks_to = None;
-    for s in steps.iter().filter(|s| s.requested >= 1.0) {
-        if (s.measured / s.requested - 1.0).abs() <= 0.10 {
-            tracks_to = Some(s.requested);
-        } else {
-            break;
+    let tracks = |scale: f64| {
+        let mut to = None;
+        for s in steps.iter().filter(|s| s.requested >= 5.0) {
+            if (s.measured / (s.requested * scale) - 1.0).abs() <= 0.10 {
+                to = Some(s.requested);
+            } else {
+                break;
+            }
         }
+        to
+    };
+    let mut ratios: Vec<f64> = steps
+        .iter()
+        .filter(|s| (25.0..=203.0).contains(&s.requested))
+        .map(|s| s.measured / s.requested)
+        .collect();
+    ratios.sort_by(f64::total_cmp);
+    let scale = ratios.get(ratios.len() / 2).copied().unwrap_or(1.0);
+    PqSummary {
+        peak,
+        tracks_to: tracks(1.0),
+        hdr_active: peak > sdr_white * 1.25,
+        scale,
+        tracks_scaled_to: tracks(scale),
+        headroom: peak / sdr_white.max(1e-6),
     }
-    PqSummary { peak, tracks_to, hdr_active: peak > sdr_white * 1.25 }
 }
 
 #[cfg(test)]

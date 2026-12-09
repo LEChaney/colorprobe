@@ -16,7 +16,7 @@
 //! Comparing those predictions with the measured sRGB patches shows which
 //! description Windows actually used.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::color::icc::IccProfile;
 use crate::color::rgb_space::{RgbSpace, TransferFunction};
@@ -37,8 +37,8 @@ pub struct DisplaySources {
     pub profile: Option<(PathBuf, Result<IccProfile, String>)>,
     /// What Windows reports to apps through DXGI: the colorimetry it is using.
     pub dxgi: Option<DxgiColorimetry>,
-    /// An installed profile whose primaries and luminance match DXGI's report.
-    pub dxgi_match: Option<PathBuf>,
+    /// Where DXGI's numbers come from, if they match a source we can read.
+    pub dxgi_match: Option<DxgiSource>,
 }
 
 impl DisplaySources {
@@ -51,9 +51,11 @@ impl DisplaySources {
             (path, parsed)
         });
         let dxgi = platform::dxgi_colorimetry(device_name);
-        let dxgi_match = dxgi.as_ref().and_then(find_matching_profile);
+        let edid = platform::edid(device_name).as_deref().and_then(edid::parse);
+        let default_path = profile.as_ref().map(|(p, _)| p.clone());
+        let dxgi_match = dxgi.as_ref().and_then(|d| identify_dxgi(d, edid.as_ref(), default_path.as_deref()));
         DisplaySources {
-            edid: platform::edid(device_name).as_deref().and_then(edid::parse),
+            edid,
             setup,
             profile,
             dxgi,
@@ -89,27 +91,75 @@ impl DisplaySources {
     }
 }
 
-/// Look through the installed profiles for one whose primaries, white and
-/// luminance match what DXGI reports: that is the profile Windows loaded.
-pub fn find_matching_profile(dxgi: &DxgiColorimetry) -> Option<PathBuf> {
-    let close = |a: Xy, b: Xy| (a.x - b.x).abs() < 0.0015 && (a.y - b.y).abs() < 0.0015;
-    let entries = std::fs::read_dir(platform::color_directory()).ok()?;
-    entries.flatten().map(|e| e.path()).find(|path| {
-        let is_profile = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("icm") || e.eq_ignore_ascii_case("icc"));
-        if !is_profile {
-            return false;
+/// Where the colorimetry Windows reports (DXGI) was taken from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DxgiSource {
+    /// The EDID (or DisplayID) the monitor sends.
+    Edid,
+    /// A profile with an MHC2 tag: its primary tags.
+    Mhc2Profile(PathBuf),
+    /// A classic matrix profile: its rXYZ/gXYZ/bXYZ tags, adaptation undone.
+    ProfileMatrix(PathBuf),
+    /// A LUT profile's `A2B0` table corners, still relative to D50.
+    ProfileTableD50(PathBuf),
+}
+
+impl DxgiSource {
+    /// One line for the displays list.
+    pub fn label(&self) -> String {
+        let name = |p: &Path| p.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        match self {
+            DxgiSource::Edid => "matches the EDID".into(),
+            DxgiSource::Mhc2Profile(p) => format!("matches the MHC2 profile {}", name(p)),
+            DxgiSource::ProfileMatrix(p) => format!("matches the primaries of profile {}", name(p)),
+            DxgiSource::ProfileTableD50(p) => {
+                format!("matches the table corners of profile {}, still D50-adapted", name(p))
+            }
         }
-        let Ok(p) = IccProfile::load(path) else { return false };
-        let (Some([r, g, b]), Some(w)) = (p.primaries(), p.white) else { return false };
-        let lum_ok = match (&p.mhc2, p.luminance) {
-            (Some(m), _) => (m.max_nits - dxgi.max_nits).abs() < 1.0,
-            (None, Some(l)) => (l - dxgi.max_nits).abs() < 1.0,
-            _ => false,
-        };
-        lum_ok && close(r, dxgi.red) && close(g, dxgi.green) && close(b, dxgi.blue) && close(w, dxgi.white)
-    })
+    }
+}
+
+fn close(a: Xy, b: Xy) -> bool {
+    (a.x - b.x).abs() < 0.0015 && (a.y - b.y).abs() < 0.0015
+}
+
+/// Compare DXGI's report with each source Windows could have used: the
+/// default profile, the EDID, then every installed profile (a profile can
+/// be loaded without being listed, as ColorMaster's was).
+pub fn identify_dxgi(dxgi: &DxgiColorimetry, edid: Option<&EdidColor>, default_profile: Option<&Path>) -> Option<DxgiSource> {
+    let check = |path: &Path| -> Option<DxgiSource> {
+        let p = IccProfile::load(path).ok()?;
+        let white_ok = p.white.is_some_and(|w| close(w, dxgi.white));
+        let nits = p.mhc2.as_ref().map(|m| m.max_nits).or(p.luminance);
+        let lum_ok = nits.is_some_and(|l| (l - dxgi.max_nits).abs() < 1.0);
+        if !(white_ok && lum_ok) {
+            return None;
+        }
+        let same = |[r, g, b]: [Xy; 3]| close(r, dxgi.red) && close(g, dxgi.green) && close(b, dxgi.blue);
+        if p.primaries().is_some_and(same) {
+            return Some(match p.mhc2 {
+                Some(_) => DxgiSource::Mhc2Profile(path.to_path_buf()),
+                None => DxgiSource::ProfileMatrix(path.to_path_buf()),
+            });
+        }
+        p.table_corners.is_some_and(same).then(|| DxgiSource::ProfileTableD50(path.to_path_buf()))
+    };
+    if let Some(found) = default_profile.and_then(check) {
+        return Some(found);
+    }
+    if let Some(e) = edid
+        && close(e.red, dxgi.red)
+        && close(e.green, dxgi.green)
+        && close(e.blue, dxgi.blue)
+    {
+        return Some(DxgiSource::Edid);
+    }
+    let entries = std::fs::read_dir(platform::color_directory()).ok()?;
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("icm") || e.eq_ignore_ascii_case("icc")))
+        .find_map(|p| check(&p))
 }
 
 /// One idea of what the panel's primaries and white are.
@@ -291,10 +341,9 @@ pub fn summarize(sources: &DisplaySources, actual: Option<&Description>, hypothe
                     if m.matrix_is_identity() { "identity" } else { "non-identity" },
                     m.lut_size
                 ),
-                None => "It is a classic ICC profile without an MHC2 tag. Windows documents that the \
-                         default profile defines the display's color space for ACM; community tests \
-                         report that without MHC2 only some of it is used. The test below checks \
-                         what happened on your machine."
+                None => "It is a classic ICC profile without an MHC2 tag. Windows still takes the \
+                         display's primaries, white and luminance from it (see Windows' report \
+                         below), but not its calibration curves."
                     .into(),
             };
             let vcgt = if p.has_vcgt {
@@ -313,25 +362,43 @@ pub fn summarize(sources: &DisplaySources, actual: Option<&Description>, hypothe
     }
 
     if let Some(d) = &sources.dxgi {
-        let text = match &sources.dxgi_match {
-            Some(path) => format!(
-                "Windows reports red {:.4}, {:.4}, green {:.4}, {:.4}, blue {:.4}, {:.4}, white \
-                 {:.4}, {:.4}, {:.3}–{:.0} cd/m². These match the installed profile {} exactly, \
-                 so that is the profile Windows has loaded for this display, whatever the \
-                 association lists say.",
-                d.red.x, d.red.y, d.green.x, d.green.y, d.blue.x, d.blue.y, d.white.x, d.white.y,
-                d.min_nits, d.max_nits,
-                path.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+        let report = format!(
+            "Windows reports red {:.4}, {:.4}, green {:.4}, {:.4}, blue {:.4}, {:.4}, white \
+             {:.4}, {:.4}, {:.3}–{:.0} cd/m² to apps (DXGI), the closest thing to \"what ACM \
+             is using\" that Windows exposes.",
+            d.red.x, d.red.y, d.green.x, d.green.y, d.blue.x, d.blue.y, d.white.x, d.white.y,
+            d.min_nits, d.max_nits
+        );
+        let name = |p: &Path| p.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        let (source, tone) = match &sources.dxgi_match {
+            Some(DxgiSource::Edid) => (
+                " They match the EDID the monitor sends, so Windows has no profile data for it.".to_string(),
+                Tone::Info,
             ),
-            None => format!(
-                "Windows reports red {:.4}, {:.4}, green {:.4}, {:.4}, blue {:.4}, {:.4}, white \
-                 {:.4}, {:.4}, {:.3}–{:.0} cd/m² to apps (DXGI). This is the closest thing to \
-                 \"what ACM is using\" that Windows exposes.",
-                d.red.x, d.red.y, d.green.x, d.green.y, d.blue.x, d.blue.y, d.white.x, d.white.y,
-                d.min_nits, d.max_nits
+            Some(DxgiSource::Mhc2Profile(p)) => (
+                format!(
+                    " They match the MHC2 profile {} exactly, so that is the profile Windows has \
+                     loaded, whatever the association lists say.",
+                    name(p)
+                ),
+                Tone::Info,
             ),
+            Some(DxgiSource::ProfileMatrix(p)) => {
+                (format!(" They match the primaries in profile {}.", name(p)), Tone::Info)
+            }
+            Some(DxgiSource::ProfileTableD50(p)) => (
+                format!(
+                    " They match pure red, green and blue looked up in the main table of profile \
+                     {}, but as stored, relative to D50, without undoing the adaptation. The \
+                     profile's real primaries are the ones in the Profile row; Windows' green and \
+                     blue are off by the D50 shift. See the ACM topic, \"The D50 oddity\".",
+                    name(p)
+                ),
+                Tone::Warning,
+            ),
+            None => (" They match none of the sources colorprobe can read.".to_string(), Tone::Info),
         };
-        out.push(Insight::new("What Windows says it is using", text, Tone::Info));
+        out.push(Insight::new("What Windows says it is using", report + &source, tone));
     }
 
     if let [best, rest @ ..] = hypotheses
@@ -378,7 +445,7 @@ pub fn profile_effect(with: &SpaceResult, without: &SpaceResult) -> Insight {
         Insight::new(
             "Changing the profile changed nothing",
             format!(
-                "Every color landed in the same place with both profile settings (largest shift Δu′v′ {max:.4}, about the instrument's repeatability). Windows is not using the profile's primaries or calibration curve here. If the colors also don't match the EDID's prediction, Windows or the graphics driver gets the panel's colorimetry from somewhere else."
+                "Every color landed in the same place with both profile settings (largest shift Δu′v′ {max:.4}, about the instrument's repeatability). Either both profiles describe the display alike, or Windows had not reloaded the profile yet: it reads a new default reliably when the setting is changed in Windows Settings or advanced color is switched off and on."
             ),
             Tone::Info,
         )

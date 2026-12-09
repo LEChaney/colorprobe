@@ -267,9 +267,35 @@ const TOPICS: &[Topic] = &[
                  3×4 matrix and per-channel curves that the graphics hardware applies after \
                  composition. Manufacturers can ship one for factory-calibrated displays, and \
                  calibration software can make one. Classic ICC profiles from DisplayCAL and \
-                 similar tools have no MHC2 tag. Community testing reports that Windows then \
-                 uses only parts of them; the Display check's third section tests what \
-                 happens on your machine.",
+                 similar tools have no MHC2 tag. Windows still reads the primaries, white and \
+                 peak luminance from them (the Display check's third section shows which \
+                 numbers it took), but it does not apply their calibration curves under ACM. \
+                 A new default is picked up reliably when you change it in Windows Settings; \
+                 apps may only notice when they next redraw.",
+            ),
+            (
+                "The D50 oddity",
+                "An ICC profile does not store a display's colors as measured. It stores them \
+                 as they would look after your eyes adapted to a standard white, D50 (a warm, \
+                 5000 K daylight), the profile connection space every ICC profile shares. The \
+                 profile maker measures red, green, blue and white under the display's own \
+                 white (here about D65), then applies a chromatic adaptation that moves the \
+                 display's white onto D50 and drags every other color along by the same \
+                 amount. The adaptation used is recorded in the profile (a `chad` tag, or \
+                 DisplayCAL's `arts` tag), so anyone reading the profile can undo it and get \
+                 the real colors back.\n\nMatrix profiles keep the primaries in three tags \
+                 (rXYZ, gXYZ, bXYZ). LUT profiles, like DisplayCAL's XYZLUT, describe the \
+                 display mainly with a table (A2B0) that maps every RGB value to a color. \
+                 Windows reads a LUT profile's primaries by looking up pure red, green and \
+                 blue in that table, and reports those numbers as they are: still adapted to \
+                 D50. The white it reports comes from the separate white point tag, which is \
+                 the real, unadapted white. So the report mixes two conventions.\n\nOn your \
+                 Artist Pro 24 the profile's real green is 0.2032, 0.7131; the table, adapted \
+                 to D50, says 0.2239, 0.7047, and that is what Windows reports. Undo the \
+                 adaptation and you get 0.2032, 0.7131 back exactly. The shift is largest \
+                 for green and blue because adapting a cool white to a warm one moves bluish \
+                 colors the most. colorprobe always shows the real (adaptation undone) \
+                 primaries in the Profile row, and shows Windows' numbers separately.",
             ),
             (
                 "White is not corrected",

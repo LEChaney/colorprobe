@@ -226,6 +226,9 @@ fn show_profile(file: &std::path::Path) -> Result<()> {
     if let Some(w) = p.white {
         println!("  White:       {}", fmt(w));
     }
+    if let Some([r, g, b]) = p.table_corners {
+        println!("  A2B0 table:  R {}  G {}  B {}  (pure colors through the table, D50-relative)", fmt(r), fmt(g), fmt(b));
+    }
     if let Some(l) = p.luminance {
         println!("  Luminance:   {l:.1} cd/m2");
     }
@@ -283,7 +286,7 @@ fn print_color_sources(device_name: &str) {
         );
     }
     if let Some(m) = &sources.dxgi_match {
-        println!("             matches installed profile {}", m.display());
+        println!("             {}", m.label());
     }
     if let Some(s) = &sources.setup {
         println!(
@@ -297,6 +300,9 @@ fn print_color_sources(device_name: &str) {
         Some((_, Ok(p))) => {
             if let (Some([r, g, b]), Some(w)) = (p.primaries(), p.white) {
                 println!("  Profile:   R {}  G {}  B {}  W {}", fmt(r), fmt(g), fmt(b), fmt(w));
+            }
+            if let Some([r, g, b]) = p.table_corners {
+                println!("  Table:     R {}  G {}  B {}  (A2B0 corners, D50-relative)", fmt(r), fmt(g), fmt(b));
             }
             println!(
                 "             vcgt: {}, MHC2: {}",

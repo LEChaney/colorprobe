@@ -33,6 +33,11 @@ pub struct IccProfile {
     pub has_vcgt: bool,
     /// The Windows hardware color tag, if present.
     pub mhc2: Option<Mhc2>,
+    /// Pure red, green and blue looked up in the profile's main table
+    /// (`A2B0`), exactly as stored: relative to a D50 white, not undone.
+    /// LUT profiles (DisplayCAL's XYZLUT) describe the display with this
+    /// table; Windows reads these numbers as the display's primaries.
+    pub table_corners: Option<[Xy; 3]>,
     /// All tag signatures, for the curious.
     pub tags: Vec<String>,
 }
@@ -100,6 +105,7 @@ impl IccProfile {
             }
         }
         let tag = |name: &str| tags.iter().find(|(s, _)| s == name).map(|(_, b)| *b);
+        let pcs_is_lab = &data[20..24] == b"Lab ";
 
         // Undo the chromatic adaptation to D50.
         let wtpt = tag("wtpt").and_then(xyz_tag);
@@ -125,6 +131,7 @@ impl IccProfile {
             luminance: tag("lumi").and_then(xyz_tag).map(|v| v.y),
             has_vcgt: tag("vcgt").is_some(),
             mhc2: tag("MHC2").and_then(mhc2_tag),
+            table_corners: tag("A2B0").and_then(|t| lut_corners(t, pcs_is_lab)),
             tags: tags.into_iter().map(|(s, _)| s).collect(),
         })
     }
@@ -136,6 +143,73 @@ fn be_u32(d: &[u8], at: usize) -> Option<u32> {
 
 fn s15f16(d: &[u8], at: usize) -> Option<f64> {
     Some(f64::from(be_u32(d, at)? as i32) / 65536.0)
+}
+
+/// Look up pure red, green and blue in an `mft2` (16-bit) or `mft1` (8-bit)
+/// table: input curves, a grid, output curves. Returns the PCS chromaticities.
+/// `mAB` tables (rare in display profiles) are not read.
+fn lut_corners(d: &[u8], pcs_is_lab: bool) -> Option<[Xy; 3]> {
+    let wide = match d.get(..4)? {
+        b"mft2" => true,
+        b"mft1" => false,
+        _ => return None,
+    };
+    let (inputs, outputs, grid) = (*d.get(8)? as usize, *d.get(9)? as usize, *d.get(10)? as usize);
+    if inputs != 3 || outputs != 3 || grid < 2 {
+        return None;
+    }
+    let (in_len, out_len, mut at) = if wide {
+        let n = |o| Some(usize::from(u16::from_be_bytes(d.get(o..o + 2)?.try_into().ok()?)));
+        (n(48)?, n(50)?, 52)
+    } else {
+        (256, 256, 48)
+    };
+    let max = if wide { 65535.0 } else { 255.0 };
+    let value = |o: usize| -> Option<f64> {
+        Some(if wide { f64::from(u16::from_be_bytes(d.get(o..o + 2)?.try_into().ok()?)) } else { f64::from(*d.get(o)?) } / max)
+    };
+    let step = if wide { 2 } else { 1 };
+    let curve = |start: usize, len: usize, x: f64| -> Option<f64> {
+        let f = x * (len - 1) as f64;
+        let i = (f as usize).min(len - 2);
+        let (a, b) = (value(start + step * i)?, value(start + step * (i + 1))?);
+        Some(a + (b - a) * (f - i as f64))
+    };
+    let input_start = at;
+    at += step * in_len * inputs;
+    let grid_start = at;
+    at += step * outputs * grid.pow(3);
+    let output_start = at;
+
+    let corner = |rgb: [f64; 3]| -> Option<Xy> {
+        let mut index = 0;
+        for (c, v) in rgb.iter().enumerate() {
+            let x = curve(input_start + step * in_len * c, in_len, *v)?;
+            index = index * grid + (x * (grid - 1) as f64).round() as usize;
+        }
+        let pcs: Vec<f64> = (0..3)
+            .map(|c| curve(output_start + step * out_len * c, out_len, value(grid_start + step * (outputs * index + c))?))
+            .collect::<Option<_>>()?;
+        let xyz = if pcs_is_lab {
+            // Legacy 16-bit Lab encoding (also used by 8-bit tables).
+            let scale = if wide { 65535.0 / 65280.0 } else { 1.0 };
+            let (l, a, b) = (pcs[0] * scale * 100.0, pcs[1] * scale * 255.0 - 128.0, pcs[2] * scale * 255.0 - 128.0);
+            lab_to_xyz_d50(l, a, b)
+        } else {
+            // u1Fixed15: 1.0 is stored as 0x8000.
+            Xyz::from_array(pcs.iter().map(|v| v * 65535.0 / 32768.0).collect::<Vec<_>>().try_into().ok()?)
+        };
+        xyz.xy()
+    };
+    Some([corner([1.0, 0.0, 0.0])?, corner([0.0, 1.0, 0.0])?, corner([0.0, 0.0, 1.0])?])
+}
+
+fn lab_to_xyz_d50(l: f64, a: f64, b: f64) -> Xyz {
+    let fy = (l + 16.0) / 116.0;
+    let (fx, fz) = (fy + a / 500.0, fy - b / 200.0);
+    let inv = |f: f64| if f > 6.0 / 29.0 { f * f * f } else { 3.0 * (6.0f64 / 29.0).powi(2) * (f - 4.0 / 29.0) };
+    let w = D50.to_xyz(1.0);
+    Xyz::from_array([w.x * inv(fx), w.y * inv(fy), w.z * inv(fz)])
 }
 
 /// An `XYZ ` type tag: type signature, 4 reserved bytes, then X, Y, Z.
@@ -293,5 +367,38 @@ mod tests {
     #[test]
     fn rejects_non_icc() {
         assert!(IccProfile::parse(&[0u8; 200]).is_err());
+    }
+
+    #[test]
+    fn reads_table_corners() {
+        // A 16-bit table with a 2×2×2 grid and straight 2-entry curves,
+        // whose corners hold sRGB's primaries in XYZ.
+        let srgb = RgbSpace::srgb();
+        let mut t = b"mft2    ".to_vec();
+        t.extend([3, 3, 2, 0]);
+        for v in [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+            t.extend(put_s15f16(v));
+        }
+        t.extend(2u16.to_be_bytes());
+        t.extend(2u16.to_be_bytes());
+        let straight = |t: &mut Vec<u8>| {
+            for _ in 0..3 {
+                t.extend(0u16.to_be_bytes());
+                t.extend(65535u16.to_be_bytes());
+            }
+        };
+        straight(&mut t);
+        for i in 0..8 {
+            let rgb = [f64::from((i >> 2) & 1), f64::from((i >> 1) & 1), f64::from(i & 1)];
+            let xyz = srgb.rgb_to_xyz().apply(rgb);
+            for v in xyz {
+                t.extend(((v * 32768.0).round() as u16).to_be_bytes());
+            }
+        }
+        straight(&mut t);
+        let [r, g, b] = lut_corners(&t, false).unwrap();
+        for (got, want) in [(r, srgb.red), (g, srgb.green), (b, srgb.blue)] {
+            assert!((got.x - want.x).abs() < 1e-3 && (got.y - want.y).abs() < 1e-3, "{got:?} vs {want:?}");
+        }
     }
 }

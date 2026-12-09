@@ -136,7 +136,7 @@ pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: 
             undone.map_err(anyhow::Error::msg)?;
             let with_test = with_test?;
             println!("== Test profile: {test_name} ==");
-            print_profile_comparison(srgb_result.as_ref().expect("measured above"), &with_test);
+            print_profile_comparison(srgb_result.as_ref().expect("measured above"), &with_test, test_name);
             print_insights(&[color_source::profile_effect(srgb_result.as_ref().expect("measured"), &with_test)]);
             println!();
         }
@@ -155,7 +155,7 @@ pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: 
             restored.map_err(anyhow::Error::msg)?;
             let without = without?;
             let with = srgb_result.as_ref().expect("measured above");
-            print_profile_comparison(with, &without);
+            print_profile_comparison(with, &without, "no profile");
             print_insights(&[color_source::profile_effect(with, &without)]);
             println!();
             if let Some(a) = &actual {
@@ -232,9 +232,9 @@ fn print_space(r: &SpaceResult) {
 }
 
 /// sRGB patches with the current profile vs with no profile.
-fn print_profile_comparison(with: &SpaceResult, without: &SpaceResult) {
-    println!("== sRGB with the current profile vs with no profile ==");
-    println!("  {:<12} {:>15} {:>15} {:>7} {:>15} {:>7}", "patch", "target xy", "profile xy", "ΔE00", "no profile xy", "ΔE00");
+fn print_profile_comparison(with: &SpaceResult, without: &SpaceResult, other: &str) {
+    println!("== sRGB with the current profile vs {other} ==");
+    println!("  {:<12} {:>15} {:>15} {:>7} {:>15} {:>7}", "patch", "target xy", "current xy", "ΔE00", "other xy", "ΔE00");
     for (a, b) in with.patches.iter().zip(&without.patches) {
         println!(
             "  {:<12} {:>15} {:>15} {:>7.2} {:>15} {:>7.2}",
@@ -247,7 +247,7 @@ fn print_profile_comparison(with: &SpaceResult, without: &SpaceResult) {
         );
     }
     let (wa, wb) = (accuracy::averages(with), accuracy::averages(without));
-    println!("  average ΔE00: profile {:.2} (white-adapted {:.2}), no profile {:.2} (white-adapted {:.2})", wa.0, wa.1, wb.0, wb.1);
+    println!("  average ΔE00: current {:.2} (white-adapted {:.2}), other {:.2} (white-adapted {:.2})", wa.0, wa.1, wb.0, wb.1);
     println!();
 }
 

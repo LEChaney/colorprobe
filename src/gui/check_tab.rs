@@ -293,7 +293,7 @@ fn correction_ranking(app: &mut App, ui: &mut Ui) {
         .default_open(true)
         .show(ui, |ui| {
             ui.label(
-                "How a primary's light splits across the instrument's three sensors depends on                  the shape of its spectrum. For each correction file, this compares the split                  its sample spectra would give with the split measured for this panel's red,                  green and blue. Lower is closer; under about 15 is a good match, over 40 a                  different technology. It is strong evidence, not proof: three sensors see only                  a blurred view of a spectrum. The Sensor tab shows each file's spectra.",
+                "How a primary's light splits across the instrument's three sensors depends on the shape of its spectrum. For each correction file, this compares the split its sample spectra would give with the split measured for this panel's red, green and blue. Lower is closer; under about 15 is a good match, over 40 a different technology. It is strong evidence, not proof: three sensors see only a blurred view of a spectrum. The Sensor tab shows each file's spectra.",
             );
             let mut chosen = None;
             egui::Grid::new("ccss_rank").striped(true).show(ui, |ui| {

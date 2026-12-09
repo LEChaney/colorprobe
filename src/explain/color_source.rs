@@ -305,7 +305,7 @@ pub fn summarize(sources: &DisplaySources, actual: Option<&Description>, hypothe
     out
 }
 
-/// What removing the profile changed, from the sRGB test with and without it.
+/// What changing the profile did, from the sRGB test before and after.
 pub fn profile_effect(with: &SpaceResult, without: &SpaceResult) -> Insight {
     let shifts: Vec<f64> = with
         .patches
@@ -317,17 +317,17 @@ pub fn profile_effect(with: &SpaceResult, without: &SpaceResult) -> Insight {
     let max = shifts.iter().cloned().fold(0.0, f64::max);
     if max < 0.002 {
         Insight::new(
-            "Removing the profile changed nothing",
+            "Changing the profile changed nothing",
             format!(
-                "Every color landed in the same place with and without the profile (largest                  shift Δu′v′ {max:.4}, about the instrument's repeatability). Windows was not                  using this profile's primaries or its calibration curve. If the colors also                  don't match the EDID's prediction, Windows or the graphics driver got the                  panel's colorimetry from somewhere else."
+                "Every color landed in the same place with both profile settings (largest shift Δu′v′ {max:.4}, about the instrument's repeatability). Windows is not using the profile's primaries or calibration curve here. If the colors also don't match the EDID's prediction, Windows or the graphics driver gets the panel's colorimetry from somewhere else."
             ),
             Tone::Info,
         )
     } else {
         Insight::new(
-            "The profile changes the colors",
+            "The profile setting changes the colors",
             format!(
-                "Without the profile, colors moved by Δu′v′ {mean:.4} on average (up to {max:.4}),                  so Windows was using it."
+                "With the other profile setting, colors moved by Δu′v′ {mean:.4} on average (up to {max:.4}), so Windows uses the profile."
             ),
             Tone::Good,
         )

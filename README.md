@@ -32,6 +32,14 @@ Display Pro HL on Windows 11.
   far out, and the check confirms both readings agree. Optionally the check
   switches ACM off for its duration (and back on afterwards), so white and
   black are the panel's own too.
+* **Check color space accuracy.** The Display check's second test shows 15
+  colors (white, grays, primaries, secondaries, muted colors) from each of
+  sRGB, Display P3, Adobe RGB and Rec.2020, and scores each one with CIEDE2000
+  against the space's definition, both absolutely and with the white point
+  error removed. sRGB goes out as ordinary 8-bit values, like most apps; the
+  wide spaces go out as scRGB, like color-managed wide-gamut apps. Colors
+  outside the panel's measured native gamut are listed separately instead of
+  counted as errors.
 * **Understand the instrument.** The Sensor tab shows the raw sensor
   frequencies, the calibration matrix and this unit's factory-measured sensor
   curves next to the human eye's curves. The gap between the two is the reason
@@ -65,6 +73,8 @@ Then:
    With **Auto color management** or **HDR** on, 8-bit colors are treated as
    sRGB and converted for the panel, so they measure as sRGB. Switch the patch
    to **Wide (scRGB)** and pick Display P3 or Rec.2020 to go beyond sRGB.
+   The **Auto color management** tickbox switches ACM for that display (the
+   same toggle as in Windows Settings; it stays until switched back).
 5. Under **Spectral correction**, pick the CCSS file that matches your
    display's technology (files DisplayCAL already downloaded are listed). Note
    how much the white point moves: that is the error a wrong choice causes.
@@ -78,6 +88,8 @@ colorprobe unlock               unlock once via ArgyllCMS
 colorprobe measure [--ccss FILE] [--rgb 255,0,0] [--count N] [--ms 200]
 colorprobe explain [TOPIC]      read an explanation in the terminal
 colorprobe displays             each display's Windows color mode (SDR / ACM / HDR)
+colorprobe test-display [--ccss FILE] [--spaces srgb,p3,adobe,rec2020|all|none] [--no-native]
+                                native gamut + color space accuracy, patch window fullscreen
 ```
 
 ## Unlocking
@@ -114,6 +126,7 @@ src/
 │   ├── temperature (Planck, daylight, CCT, Duv), locus (dominant wavelength)
 │   ├── rgb_space (sRGB, P3, Adobe RGB, Rec.2020, transfer curves), gamut
 │   ├── ccss (CCSS file parser) and calibration (sensor → XYZ matrix)
+│   ├── difference (CIELAB, CIEDE2000)
 │   └── patch_color (what is asked of the display: 8-bit untagged or scRGB)
 ├── explain/       numbers → plain-language insights and articles
 ├── platform/      what the OS does to colors (Windows SDR / ACM / HDR per display)

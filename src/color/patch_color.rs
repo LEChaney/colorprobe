@@ -24,16 +24,19 @@ use super::xyz::{Xy, Xyz};
 pub enum StandardSpace {
     Srgb,
     DisplayP3,
+    AdobeRgb,
     Rec2020,
 }
 
 impl StandardSpace {
-    pub const ALL: [StandardSpace; 3] = [StandardSpace::Srgb, StandardSpace::DisplayP3, StandardSpace::Rec2020];
+    pub const ALL: [StandardSpace; 4] =
+        [StandardSpace::Srgb, StandardSpace::DisplayP3, StandardSpace::AdobeRgb, StandardSpace::Rec2020];
 
     pub fn rgb_space(self) -> RgbSpace {
         match self {
             StandardSpace::Srgb => RgbSpace::srgb(),
             StandardSpace::DisplayP3 => RgbSpace::display_p3(),
+            StandardSpace::AdobeRgb => RgbSpace::adobe_rgb(),
             StandardSpace::Rec2020 => RgbSpace::rec2020(),
         }
     }
@@ -42,6 +45,7 @@ impl StandardSpace {
         match self {
             StandardSpace::Srgb => "sRGB",
             StandardSpace::DisplayP3 => "Display P3",
+            StandardSpace::AdobeRgb => "Adobe RGB",
             StandardSpace::Rec2020 => "Rec.2020",
         }
     }

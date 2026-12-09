@@ -4,6 +4,7 @@
 use crate::color::gamut::{self, Triangle};
 use crate::color::rgb_space::RgbSpace;
 use crate::color::temperature::D65;
+use crate::color::patch_color::PatchColor;
 use crate::color::xyz::Xyz;
 use crate::platform::ColorMode;
 
@@ -29,7 +30,52 @@ pub struct DisplayCheck {
 /// About the repeatability of the instrument on a saturated primary.
 pub const CORNER_TOLERANCE: f64 = 0.002;
 
+/// The patches of a display check, in order.
+///
+/// They go out as scRGB so they get past Windows color management. Each
+/// primary asks for a color far outside every real panel (one channel high,
+/// the other two strongly negative). Windows converts it to the panel's own
+/// RGB and clamps each channel to 0–1, which leaves exactly full red (or green,
+/// or blue) of the panel. With no color management the same values clamp to
+/// plain full red, green and blue. Either way the check measures the panel's
+/// native primaries.
+///
+/// The last three steps ask again, twice as far out. If the panel's corner
+/// was reached, the two readings agree; that is the check that the clamp
+/// really landed on the corner.
+pub const NATIVE_STEPS: [(&str, PatchColor); 8] = [
+    ("White", PatchColor::ScRgb([1.0, 1.0, 1.0])),
+    ("Black", PatchColor::ScRgb([0.0, 0.0, 0.0])),
+    ("Red", PatchColor::ScRgb([4.0, -2.0, -2.0])),
+    ("Green", PatchColor::ScRgb([-2.0, 4.0, -2.0])),
+    ("Blue", PatchColor::ScRgb([-2.0, -2.0, 4.0])),
+    ("Red, further out", PatchColor::ScRgb([8.0, -4.0, -4.0])),
+    ("Green, further out", PatchColor::ScRgb([-4.0, 8.0, -4.0])),
+    ("Blue, further out", PatchColor::ScRgb([-4.0, -4.0, 8.0])),
+];
+
 impl DisplayCheck {
+    /// Assemble a check from measurements of [`NATIVE_STEPS`], in order.
+    /// The primaries use the further-out readings; the nearer ones only
+    /// serve to confirm that the panel's corner was reached.
+    pub fn from_native_results(r: &[Xyz], mode: Option<ColorMode>) -> DisplayCheck {
+        assert_eq!(r.len(), NATIVE_STEPS.len(), "one measurement per native step");
+        let drift = |a: Xyz, b: Xyz| Some(a.xy()?.to_uv().distance(b.xy()?.to_uv()));
+        let primary_drift = match (drift(r[2], r[5]), drift(r[3], r[6]), drift(r[4], r[7])) {
+            (Some(dr), Some(dg), Some(db)) => Some([dr, dg, db]),
+            _ => None,
+        };
+        DisplayCheck {
+            white: r[0],
+            black: r[1],
+            red: r[5],
+            green: r[6],
+            blue: r[7],
+            primary_drift,
+            mode,
+        }
+    }
+
     /// The display's native gamut triangle, if all primaries gave light.
     pub fn triangle(&self) -> Option<Triangle> {
         Some(Triangle {

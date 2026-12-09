@@ -88,13 +88,14 @@ pub fn displays() -> Vec<DisplayInfo> {
             let target = path.targetInfo;
             let device_name = source_name(source.adapterId, source.id)?;
             let friendly_name = target_name(target.adapterId, target.id).unwrap_or_default();
-            let (mode, bits) = color_mode(target.adapterId, target.id).unwrap_or((ColorMode::Sdr, None));
+            let (mode, bits, acm_supported) = color_mode(target.adapterId, target.id).unwrap_or((ColorMode::Sdr, None, None));
             Some(DisplayInfo {
                 device_name,
                 friendly_name,
                 mode,
                 sdr_white_nits: sdr_white(target.adapterId, target.id),
                 bits_per_channel: bits,
+                acm_supported,
             })
         })
         .collect()
@@ -167,7 +168,8 @@ fn target_name(adapter: LUID, id: u32) -> Option<String> {
     Some(wide_to_string(&p.monitorFriendlyDeviceName))
 }
 
-fn color_mode(adapter: LUID, id: u32) -> Option<(ColorMode, Option<u32>)> {
+/// The mode, bits per channel, and whether ACM (wide color) is supported.
+fn color_mode(adapter: LUID, id: u32) -> Option<(ColorMode, Option<u32>, Option<bool>)> {
     // Newer Windows reports the mode directly.
     if let Some(p) = unsafe { query::<AdvancedColorInfo2>(GET_ADVANCED_COLOR_INFO_2, adapter, id) } {
         let mode = match p.active_color_mode {
@@ -175,7 +177,8 @@ fn color_mode(adapter: LUID, id: u32) -> Option<(ColorMode, Option<u32>)> {
             1 => ColorMode::AutoColorManaged,
             _ => ColorMode::Sdr,
         };
-        return Some((mode, Some(p.bits_per_color_channel)));
+        // Bit 6: wideColorSupported.
+        return Some((mode, Some(p.bits_per_color_channel), Some(p.flags & (1 << 6) != 0)));
     }
     // Older Windows: advancedColorEnabled (bit 1) + wideColorEnforced (bit 2).
     let p: DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO = unsafe { query(DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, adapter, id) }?;
@@ -188,7 +191,7 @@ fn color_mode(adapter: LUID, id: u32) -> Option<(ColorMode, Option<u32>)> {
         (true, true) => ColorMode::AutoColorManaged,
         (true, false) => ColorMode::Hdr,
     };
-    Some((mode, Some(p.bitsPerColorChannel)))
+    Some((mode, Some(p.bitsPerColorChannel), None))
 }
 
 fn sdr_white(adapter: LUID, id: u32) -> Option<f64> {

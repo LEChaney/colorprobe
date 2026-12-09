@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 
+mod display_test;
+
 use colorprobe::device::measure::MeasureSettings;
 use colorprobe::color::patch_color::PatchColor;
 use colorprobe::explain::reading;
@@ -45,6 +47,18 @@ enum Command {
     Explain { topic: Option<String> },
     /// List each display and how Windows color-manages it.
     Displays,
+    /// Run the display tests: native gamut, then color space accuracy.
+    TestDisplay {
+        /// Spectral correction file for the display being measured.
+        #[arg(long)]
+        ccss: Option<PathBuf>,
+        /// Skip the native gamut check.
+        #[arg(long)]
+        no_native: bool,
+        /// Spaces to test: srgb, p3, adobe, rec2020, all or none.
+        #[arg(long, default_value = "all", value_parser = display_test::parse_spaces)]
+        spaces: std::vec::Vec<colorprobe::explain::accuracy::TestSpace>,
+    },
     /// Internal: the patch window process the GUI starts.
     #[command(hide = true)]
     PatchWindow,
@@ -74,6 +88,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::PatchWindow => colorprobe::gui::patch_window::run(),
+        Command::TestDisplay { ccss, no_native, spaces } => display_test::run(ccss.as_deref(), !no_native, &spaces),
     }
 }
 
@@ -137,6 +152,9 @@ fn displays() {
         }
         if let Some(b) = d.bits_per_channel {
             println!("  Signal:    {b} bits per channel");
+        }
+        if let Some(s) = d.acm_supported {
+            println!("  ACM:       {}", if s { "supported" } else { "not supported" });
         }
         println!("  {}
 ", d.mode.explanation());

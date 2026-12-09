@@ -6,6 +6,7 @@
 //! * [`temperature`] — black bodies, daylight, CCT, Duv and white points.
 //! * [`rgb_space`] — sRGB, Display P3, Rec.2020: primaries, white, transfer curves.
 //! * [`locus`] — the spectral locus and dominant wavelength.
+//! * [`difference`] — CIELAB and the CIEDE2000 color difference.
 //! * [`gamut`] — gamut triangle coverage.
 //! * [`patch_color`] — what color is asked of the display, via 8-bit or scRGB.
 //! * [`ccss`] — reading display spectral sample files.
@@ -13,6 +14,7 @@
 
 pub mod calibration;
 pub mod ccss;
+pub mod difference;
 pub mod gamut;
 pub mod locus;
 pub mod matrix;

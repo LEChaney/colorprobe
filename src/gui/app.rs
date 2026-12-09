@@ -9,13 +9,13 @@ use egui::{Color32, RichText};
 
 use crate::color::calibration::{Calibration, CalibrationSource};
 use crate::color::patch_color::{PatchColor, StandardSpace};
-use crate::color::xyz::Xy;
 use crate::color::ccss;
 use crate::color::rgb_space::RgbSpace;
 use crate::color::xyz::Xyz;
 use crate::device::Identity;
 use crate::device::eeprom::SensorCurves;
 use crate::device::measure::MeasureSettings;
+use crate::explain::accuracy::{self, SpaceResult, TestSpace};
 use crate::explain::display_check::DisplayCheck;
 use crate::explain::reading::{self, Insight};
 use crate::platform::{self, ColorMode, DisplayInfo};
@@ -58,32 +58,23 @@ pub enum Purpose {
     CheckStep,
 }
 
-/// The patches of a display check, in order.
-///
-/// They go out as scRGB so they get past Windows color management. Each
-/// primary asks for a color far outside every real panel (one channel high,
-/// the other two strongly negative). Windows converts it to the panel's own
-/// RGB and clamps each channel to 0–1, which leaves exactly full red (or green,
-/// or blue) of the panel. With no color management the same values clamp to
-/// plain full red, green and blue. Either way the check measures the panel's
-/// native primaries.
-///
-/// The last three steps ask again, twice as far out. If the panel's corner
-/// was reached, the two readings agree; that is the check that the clamp
-/// really landed on the corner.
-pub const CHECK_STEPS: [(&str, PatchColor); 8] = [
-    ("White", PatchColor::ScRgb([1.0, 1.0, 1.0])),
-    ("Black", PatchColor::ScRgb([0.0, 0.0, 0.0])),
-    ("Red", PatchColor::ScRgb([4.0, -2.0, -2.0])),
-    ("Green", PatchColor::ScRgb([-2.0, 4.0, -2.0])),
-    ("Blue", PatchColor::ScRgb([-2.0, -2.0, 4.0])),
-    ("Red, further out", PatchColor::ScRgb([8.0, -4.0, -4.0])),
-    ("Green, further out", PatchColor::ScRgb([-4.0, 8.0, -4.0])),
-    ("Blue, further out", PatchColor::ScRgb([-4.0, -4.0, 8.0])),
-];
+/// The patches of the native gamut check (see [`crate::explain::display_check::NATIVE_STEPS`]).
+pub use crate::explain::display_check::NATIVE_STEPS as CHECK_STEPS;
 
-/// Progress through a display check.
+/// Which kind of measurement sequence is running.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RunKind {
+    /// White, black and the native primaries ([`CHECK_STEPS`]).
+    Native,
+    /// Color space accuracy tests, one block of patches per space.
+    Accuracy(Vec<TestSpace>),
+}
+
+/// Progress through a display check or accuracy test.
 pub struct CheckRun {
+    pub kind: RunKind,
+    /// Label and color of every step, in order.
+    pub steps: Vec<(String, PatchColor)>,
     pub step: usize,
     pub results: Vec<Xyz>,
     /// Wait for the display to settle after changing the patch.
@@ -123,6 +114,13 @@ pub struct App {
     next_tag: u64,
     pub check: Option<CheckRun>,
     pub last_check: Option<DisplayCheck>,
+    /// Which spaces the accuracy test covers (in [`TestSpace::ALL`] order).
+    pub accuracy_selected: [bool; 4],
+    pub last_accuracy: Vec<SpaceResult>,
+    /// The display's color mode during the last accuracy test.
+    pub last_accuracy_mode: Option<ColorMode>,
+    /// Which space's accuracy results are shown.
+    pub accuracy_view: usize,
     /// User option: switch ACM off for the display check, then back on.
     pub acm_off_during_check: bool,
     /// A display whose ACM this app switched off and must switch back on.
@@ -177,6 +175,10 @@ impl App {
             next_tag: 1,
             check: None,
             last_check: None,
+            accuracy_selected: [true; 4],
+            last_accuracy: Vec::new(),
+            last_accuracy_mode: None,
+            accuracy_view: 0,
             acm_off_during_check: false,
             acm_to_restore: None,
             learn_topic: 0,
@@ -270,15 +272,60 @@ impl App {
                 }
             }
         }
+        let steps = CHECK_STEPS.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect();
+        self.start_run(RunKind::Native, steps, settle, mode);
+    }
+
+    /// Start the color space accuracy test for the selected spaces.
+    pub fn start_accuracy_test(&mut self) {
+        let spaces: Vec<TestSpace> = TestSpace::ALL
+            .into_iter()
+            .zip(self.accuracy_selected)
+            .filter_map(|(s, on)| on.then_some(s))
+            .collect();
+        if spaces.is_empty() {
+            return;
+        }
+        let steps = spaces
+            .iter()
+            .flat_map(|space| {
+                accuracy::test_patches(*space)
+                    .into_iter()
+                    .map(move |p| (format!("{} {}", space.short_name(), p.name), p.color))
+            })
+            .collect();
+        let mode = self.patch.display.as_ref().map(|d| d.mode);
+        self.start_run(RunKind::Accuracy(spaces), steps, Duration::from_millis(1500), mode);
+    }
+
+    fn start_run(&mut self, kind: RunKind, steps: Vec<(String, PatchColor)>, settle: Duration, mode: Option<ColorMode>) {
         self.patch.open = true;
-        self.patch.color = CHECK_STEPS[0].1;
+        self.patch.color = steps[0].1;
         self.check = Some(CheckRun {
+            kind,
+            steps,
             step: 0,
             results: Vec::new(),
             measure_after: Instant::now() + settle,
             waiting: false,
             mode,
         });
+    }
+
+    /// Switch Windows ACM on or off for the patch window's display (manual toggle).
+    pub fn set_patch_display_acm(&mut self, on: bool) {
+        let Some(name) = self.patch.display.as_ref().map(|d| d.device_name.clone()) else { return };
+        match platform::set_auto_color_management(&name, on) {
+            Ok(()) => {
+                // A manual change replaces any pending automatic restore.
+                if self.acm_to_restore.as_deref() == Some(name.as_str()) {
+                    self.acm_to_restore = None;
+                }
+                self.patch.refresh_display_soon();
+                self.displays = platform::displays();
+            }
+            Err(e) => self.error = Some(format!("Could not change Auto Color Management: {e}")),
+        }
     }
 
     pub fn cancel_display_check(&mut self) {
@@ -370,30 +417,26 @@ impl App {
         run.results.push(xyz);
         run.step += 1;
         run.waiting = false;
-        if run.step < CHECK_STEPS.len() {
-            self.patch.color = CHECK_STEPS[run.step].1;
+        if run.step < run.steps.len() {
+            self.patch.color = run.steps[run.step].1;
             run.measure_after = Instant::now() + Duration::from_millis(800);
             return;
         }
-        let r = &run.results;
-        // How far each primary moved when asked for a color twice as far out.
-        let drift = |a: Xyz, b: Xyz| -> Option<f64> {
-            let (a, b): (Xy, Xy) = (a.xy()?, b.xy()?);
-            Some(a.to_uv().distance(b.to_uv()))
-        };
-        let primary_drift = match (drift(r[2], r[5]), drift(r[3], r[6]), drift(r[4], r[7])) {
-            (Some(dr), Some(dg), Some(db)) => Some([dr, dg, db]),
-            _ => None,
-        };
-        let check = DisplayCheck {
-            white: r[0],
-            black: r[1],
-            red: r[5],
-            green: r[6],
-            blue: r[7],
-            primary_drift,
-            mode: run.mode,
-        };
+        if let RunKind::Accuracy(spaces) = &run.kind {
+            let per_space = run.results.len() / spaces.len().max(1);
+            let native = self.last_check.as_ref().and_then(DisplayCheck::triangle);
+            self.last_accuracy = spaces
+                .iter()
+                .zip(run.results.chunks(per_space))
+                .map(|(space, results)| accuracy::evaluate(*space, results, native.as_ref()))
+                .collect();
+            self.last_accuracy_mode = run.mode;
+            self.accuracy_view = 0;
+            self.check = None;
+            self.restore_acm();
+            return;
+        }
+        let check = DisplayCheck::from_native_results(&run.results, run.mode);
         self.white_reference = Some(check.white);
         self.last_check = Some(check);
         self.check = None;

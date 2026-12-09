@@ -26,6 +26,18 @@ impl Triangle {
         triangle_area(self.red, self.green, self.blue)
     }
 
+    /// Is the chromaticity inside the triangle (with a small tolerance in xy)?
+    pub fn contains(&self, p: Xy, tolerance: f64) -> bool {
+        // Signed distance of `p` from each edge, positive on the inside.
+        let [a, b, c] = self.vertices();
+        let orientation = ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).signum();
+        [(a, b), (b, c), (c, a)].iter().all(|(s, e)| {
+            let len = (e.x - s.x).hypot(e.y - s.y).max(1e-12);
+            let cross = (e.x - s.x) * (p.y - s.y) - (e.y - s.y) * (p.x - s.x);
+            orientation * cross / len >= -tolerance
+        })
+    }
+
     /// Same triangle with vertices mapped to u′v′ (stored in Xy for reuse).
     pub fn to_uv(&self) -> Triangle {
         let m = |p: Xy| {

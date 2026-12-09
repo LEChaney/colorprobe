@@ -51,15 +51,28 @@ pub const PRESETS_WIDE: &[(&str, [f64; 3])] = &[
     ("Black", [0.0, 0.0, 0.0]),
 ];
 
-/// The running patch window process.
-struct PatchProcess {
+/// The exact swapchain value for a color on a display (`None` = unknown,
+/// treated as SDR).
+pub fn swap_color_for(color: PatchColor, display: Option<&DisplayInfo>) -> SwapColor {
+    match color {
+        PatchColor::Untagged8(rgb) => SwapColor::Srgb8(rgb),
+        other => {
+            let scale = display.map_or(1.0, DisplayInfo::scrgb_scale);
+            SwapColor::ScRgb(other.to_scrgb().map(|v| (v * scale) as f32))
+        }
+    }
+}
+
+/// The running patch window process. Closed (and killed) when dropped.
+pub struct PatchProcess {
     child: Child,
     stdin: ChildStdin,
     reports: Receiver<Report>,
 }
 
 impl PatchProcess {
-    fn spawn(repaint: impl Fn() + Send + 'static) -> std::io::Result<PatchProcess> {
+    /// Start the patch window. `repaint` is called whenever a report arrives.
+    pub fn spawn(repaint: impl Fn() + Send + 'static) -> std::io::Result<PatchProcess> {
         let exe = std::env::current_exe()?;
         let mut cmd = Process::new(exe);
         cmd.arg("patch-window").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -90,8 +103,16 @@ impl PatchProcess {
         Ok(PatchProcess { child, stdin, reports })
     }
 
-    fn send(&mut self, cmd: &Command) -> bool {
+    /// Send a command; false if the window has gone.
+    pub fn send(&mut self, cmd: &Command) -> bool {
         writeln!(self.stdin, "{}", cmd.to_line()).and_then(|_| self.stdin.flush()).is_ok()
+    }
+}
+
+impl PatchProcess {
+    /// Wait up to `timeout` for the next report.
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<Report> {
+        self.reports.recv_timeout(timeout).ok()
     }
 }
 
@@ -128,13 +149,7 @@ pub struct Patch {
 impl Patch {
     /// The exact value for the swapchain, given the display's mode.
     pub fn swap_color(&self) -> SwapColor {
-        match self.color {
-            PatchColor::Untagged8(rgb) => SwapColor::Srgb8(rgb),
-            other => {
-                let scale = self.display.as_ref().map_or(1.0, DisplayInfo::scrgb_scale);
-                SwapColor::ScRgb(other.to_scrgb().map(|v| (v * scale) as f32))
-            }
-        }
+        swap_color_for(self.color, self.display.as_ref())
     }
 
     /// Switch between the 8-bit and the scRGB path, keeping the color roughly the same.
@@ -181,6 +196,11 @@ impl Patch {
         if let Some(p) = &mut self.process {
             p.send(&Command::Fullscreen(on));
         }
+    }
+
+    /// Re-read the display's color mode on the next update (after a mode change).
+    pub fn refresh_display_soon(&mut self) {
+        self.display_checked = None;
     }
 
     fn reset_window_state(&mut self) {

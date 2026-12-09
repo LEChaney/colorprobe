@@ -78,6 +78,8 @@ pub struct DisplayInfo {
     pub sdr_white_nits: Option<f64>,
     /// Bits per color channel of the signal to the display, when known.
     pub bits_per_channel: Option<u32>,
+    /// Can this display run Auto Color Management? `None` = unknown (older Windows).
+    pub acm_supported: Option<bool>,
 }
 
 impl DisplayInfo {
@@ -146,6 +148,7 @@ mod tests {
             mode: ColorMode::Hdr,
             sdr_white_nits: Some(240.0),
             bits_per_channel: Some(10),
+            acm_supported: Some(true),
         };
         assert_eq!(d.scrgb_scale(), 3.0);
         assert_eq!(d.short_name(), "Test (DISPLAY2)");

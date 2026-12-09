@@ -131,6 +131,28 @@ fn patch_controls(app: &mut App, ui: &mut Ui) {
             ui.small("Waiting for the patch window to report its display…");
         }
     }
+    acm_toggle(app, ui);
+}
+
+/// Switch Windows Auto Color Management for the patch window's display.
+pub fn acm_toggle(app: &mut App, ui: &mut Ui) {
+    let Some(d) = app.patch.display.clone() else { return };
+    if d.mode == ColorMode::Hdr || d.acm_supported == Some(false) {
+        return;
+    }
+    let mut on = d.mode == ColorMode::AutoColorManaged;
+    let busy = app.check.is_some();
+    if ui
+        .add_enabled(!busy, egui::Checkbox::new(&mut on, format!("Auto color management on {}", d.short_name())))
+        .on_hover_text(
+            "Switches Windows Auto Color Management for this display, the same toggle as in \
+             Windows Settings → Display. The change stays until you switch it back. The screen \
+             may flicker briefly.",
+        )
+        .changed()
+    {
+        app.set_patch_display_acm(on);
+    }
 }
 
 /// Space picker, value editors and presets for the scRGB path.

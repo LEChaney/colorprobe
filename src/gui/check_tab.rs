@@ -1,13 +1,20 @@
-//! The Display check tab: measure white, black and the three primaries
-//! automatically and summarize what kind of display this is.
+//! The Display check tab:
+//!
+//! 1. **Native gamut** — measure white, black and the panel's own primaries
+//!    and summarize what kind of display this is.
+//! 2. **Color space accuracy** — show the colors of sRGB, Display P3, Adobe RGB
+//!    and Rec.2020 and measure how faithfully Windows' color management and the
+//!    display reproduce each one.
 
-use egui::{RichText, Ui};
+use egui::{Color32, RichText, Ui};
 
+use crate::color::xyz::Xyz;
+use crate::explain::accuracy::{self, PatchResult, SpaceResult, TestSpace};
 use crate::explain::display_check;
 
-use super::app::{App, CHECK_STEPS};
+use super::app::App;
 use super::diagram::{self, DiagramContent, Marker};
-use super::probe_tab::insight_list;
+use super::probe_tab::{acm_toggle, insight_list};
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     egui::CentralPanel::default().show(ui, |ui| {
@@ -18,10 +25,75 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 fn contents(app: &mut App, ui: &mut Ui) {
     ui.heading("Display check");
     ui.label(
-        "Measures white, black, red, green and blue in the patch window, then works out the \
-         display's native gamut, white point, contrast and how it compares to sRGB, P3 and \
-         Rec.2020. Put the patch window on the display to test (fullscreen is best for the \
-         black reading) and the sensor on the patch.",
+        "Put the patch window on the display to test, ideally fullscreen, and the sensor on it. \
+         Both tests drive the patch window themselves.",
+    );
+    patch_status(app, ui);
+    ui.add_space(4.0);
+    progress(app, ui);
+
+    ui.add_space(8.0);
+    ui.separator();
+    native_section(app, ui);
+
+    ui.add_space(8.0);
+    ui.separator();
+    accuracy_section(app, ui);
+}
+
+/// Where the patch window is, how Windows treats that display, and controls.
+fn patch_status(app: &mut App, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        if !app.patch.open {
+            if ui.button("Open the patch window").clicked() {
+                app.patch.open = true;
+            }
+            return;
+        }
+        match &app.patch.display {
+            Some(d) => {
+                ui.label(format!("Patch window on {}: {}", d.short_name(), d.mode.label()))
+                    .on_hover_text(d.mode.explanation());
+            }
+            None => {
+                ui.label("Patch window open; waiting for it to report its display…");
+            }
+        }
+        let label = if app.patch.fullscreen { "Leave fullscreen" } else { "Fullscreen" };
+        if ui.button(label).clicked() {
+            let on = !app.patch.fullscreen;
+            app.patch.set_fullscreen(on);
+        }
+    });
+    acm_toggle(app, ui);
+}
+
+fn progress(app: &mut App, ui: &mut Ui) {
+    let Some(run) = app.check.as_ref() else { return };
+    let total = run.steps.len();
+    let name = run.steps.get(run.step).map_or("done", |s| s.0.as_str()).to_owned();
+    let step = run.step;
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.add(egui::ProgressBar::new(step as f32 / total as f32).desired_width(200.0));
+        ui.label(format!("Step {} of {total}: measuring {name}…", step + 1));
+        if ui.button("Cancel").clicked() {
+            app.cancel_display_check();
+        }
+    });
+}
+
+fn can_start(app: &App) -> bool {
+    app.is_ready() && !app.is_measuring() && app.check.is_none()
+}
+
+// ----- 1. native gamut ------------------------------------------------------
+
+fn native_section(app: &mut App, ui: &mut Ui) {
+    ui.heading("1. Native gamut");
+    ui.label(
+        "Measures white, black, red, green and blue, then works out the display's native gamut, \
+         white point, contrast and how it compares to sRGB, P3 and Rec.2020.",
     );
     ui.small(
         "The primaries are sent as scRGB colors far outside any real panel. Windows converts \
@@ -31,52 +103,35 @@ fn contents(app: &mut App, ui: &mut Ui) {
          asked for again, twice as far out; if the two readings agree, the corner was reached.",
     );
     ui.add_space(4.0);
-    let can_switch = app.can_switch_acm_off();
-    ui.add_enabled(
-        can_switch && app.check.is_none(),
-        egui::Checkbox::new(&mut app.acm_off_during_check, "Switch ACM off during the check (switched back on afterwards)"),
-    )
-    .on_hover_text(
-        "Turns Windows Auto Color Management off for the patch window's display while measuring, \
-         so white and black are the panel's own, untouched by Windows' conversion. It is switched \
-         back on when the check finishes, is cancelled, fails, or the app closes. The screen may \
-         flicker when the mode changes.",
-    )
-    .on_disabled_hover_text("Available when the patch window is open on a display with Auto Color Management on.");
-    ui.add_space(6.0);
-
-    match app.check.as_ref().map(|run| run.step) {
-        Some(step) => {
-            let name = CHECK_STEPS.get(step).map(|s| s.0).unwrap_or("done");
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(format!("Step {} of {}: measuring {name}…", step + 1, CHECK_STEPS.len()));
-                if ui.button("Cancel").clicked() {
-                    app.cancel_display_check();
-                }
-            });
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(can_start(app), egui::Button::new(RichText::new("Run native gamut check").strong()))
+            .clicked()
+        {
+            app.start_display_check();
         }
-        None => {
-            if ui
-                .add_enabled(app.is_ready() && !app.is_measuring(), egui::Button::new(RichText::new("Run display check").strong()))
-                .clicked()
-            {
-                app.start_display_check();
-            }
-        }
-    }
+        ui.add_enabled(
+            app.can_switch_acm_off() && app.check.is_none(),
+            egui::Checkbox::new(&mut app.acm_off_during_check, "Switch ACM off during the check"),
+        )
+        .on_hover_text(
+            "Turns Windows Auto Color Management off for the patch window's display while \
+             measuring, so white and black are the panel's own, untouched by Windows' conversion. \
+             It is switched back on when the check finishes, is cancelled, fails, or the app closes.",
+        )
+        .on_disabled_hover_text("Available when the patch window is open on a display with Auto Color Management on.");
+    });
 
     let Some(check) = app.last_check else { return };
-    ui.separator();
     ui.label(format!("Calibration used: {}", app.calibration_label()));
     let insights = display_check::summarize(&app.explain, &check);
 
     ui.columns(2, |cols| {
         let markers: Vec<Marker> = [
-            (check.red, "R", egui::Color32::RED),
-            (check.green, "G", egui::Color32::GREEN),
-            (check.blue, "B", egui::Color32::BLUE),
-            (check.white, "W", egui::Color32::WHITE),
+            (check.red, "R", Color32::RED),
+            (check.green, "G", Color32::GREEN),
+            (check.blue, "B", Color32::BLUE),
+            (check.white, "W", Color32::WHITE),
         ]
         .into_iter()
         .filter_map(|(xyz, label, color)| {
@@ -100,4 +155,170 @@ fn contents(app: &mut App, ui: &mut Ui) {
         );
         insight_list(&mut cols[1], &insights);
     });
+}
+
+// ----- 2. color space accuracy ----------------------------------------------
+
+fn accuracy_section(app: &mut App, ui: &mut Ui) {
+    ui.heading("2. Color space accuracy");
+    ui.label(
+        "Shows 15 colors from each chosen color space (white, grays, primaries, secondaries and \
+         muted colors) and measures how close each lands to what the space defines. This tests \
+         the whole chain: the app's output, Windows color management and the display. sRGB is \
+         sent as ordinary 8-bit values, like most apps; the wide spaces go as scRGB, like \
+         color-managed wide-gamut apps.",
+    );
+    ui.small(
+        "Scores are CIEDE2000 (ΔE₀₀) against the space's definition, relative to the measured \
+         white: below 1 is invisible side by side, below 2 hard to see, above 3 obvious. Run the \
+         native gamut check first so colors the panel physically can't show are set aside \
+         instead of counted as errors.",
+    );
+    ui.horizontal_wrapped(|ui| {
+        for (i, space) in TestSpace::ALL.iter().enumerate() {
+            ui.add_enabled(app.check.is_none(), egui::Checkbox::new(&mut app.accuracy_selected[i], space.short_name()));
+        }
+    });
+    let n = app.accuracy_selected.iter().filter(|s| **s).count();
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(can_start(app) && n > 0, egui::Button::new(RichText::new("Run accuracy test").strong()))
+            .clicked()
+        {
+            app.start_accuracy_test();
+        }
+        // About 1.3 s per patch (settle + 200 ms integration + dark re-measure).
+        ui.small(format!("{} patches, about {} s", n * 15, n * 15 * 13 / 10));
+        if app.last_check.is_none() {
+            ui.small("(no native gamut measured yet)");
+        }
+    });
+
+    if app.last_accuracy.is_empty() {
+        return;
+    }
+    if let Some(mode) = app.last_accuracy_mode {
+        ui.small(format!("Measured with: {}. Calibration: {}.", mode.label(), app.calibration_label()));
+    }
+    overview_table(app, ui);
+    ui.add_space(6.0);
+
+    ui.horizontal(|ui| {
+        for (i, r) in app.last_accuracy.iter().enumerate() {
+            ui.selectable_value(&mut app.accuracy_view, i, r.space.short_name());
+        }
+    });
+    let Some(result) = app.last_accuracy.get(app.accuracy_view).cloned() else { return };
+    ui.columns(2, |cols| {
+        accuracy_diagram(app, &result, &mut cols[0]);
+        insight_list(&mut cols[1], &accuracy::summarize(&result));
+    });
+    patch_table(&result, ui);
+}
+
+/// One row per space: average and worst ΔE.
+fn overview_table(app: &App, ui: &mut Ui) {
+    egui::Grid::new("accuracy_overview").striped(true).show(ui, |ui| {
+        for h in ["Space", "Average ΔE₀₀", "White-adapted", "Worst", "Beyond panel"] {
+            ui.strong(h);
+        }
+        ui.end_row();
+        for r in &app.last_accuracy {
+            let ok: Vec<&PatchResult> = r.patches.iter().filter(|p| p.reproducible).collect();
+            let (mean, adapted) = accuracy::averages(r);
+            let worst = ok.iter().max_by(|a, b| a.delta_e.total_cmp(&b.delta_e));
+            ui.label(r.space.name());
+            ui.label(RichText::new(format!("{mean:.2} ({})", accuracy::grade(mean))).color(de_color(mean)));
+            ui.label(RichText::new(format!("{adapted:.2} ({})", accuracy::grade(adapted))).color(de_color(adapted)));
+            ui.label(worst.map_or("—".into(), |w| format!("{} {:.2}", w.patch.name, w.delta_e)));
+            ui.label(format!("{}", r.patches.len() - ok.len()));
+            ui.end_row();
+        }
+    });
+}
+
+fn de_color(delta_e: f64) -> Color32 {
+    if delta_e < 2.0 {
+        Color32::from_rgb(40, 160, 60)
+    } else if delta_e < 5.0 {
+        Color32::from_rgb(220, 140, 0)
+    } else {
+        Color32::from_rgb(220, 60, 40)
+    }
+}
+
+fn swatch(p: &PatchResult) -> Color32 {
+    let [r, g, b] = p.patch.color.preview_srgb8();
+    Color32::from_rgb(r, g, b)
+}
+
+/// Targets (hollow) and measurements (filled) on the chromaticity diagram.
+fn accuracy_diagram(app: &App, result: &SpaceResult, ui: &mut Ui) {
+    let mut markers = Vec::new();
+    for p in result.patches.iter().filter(|p| !p.patch.gray) {
+        if let Some(t) = p.target_xy {
+            markers.push(Marker {
+                xy: t,
+                label: String::new(),
+                hollow: true,
+                color: Color32::BLACK,
+            });
+        }
+        if let Some(m) = p.measured_xy {
+            markers.push(Marker {
+                xy: m,
+                label: String::new(),
+                hollow: false,
+                color: swatch(p),
+            });
+        }
+    }
+    let native = app.last_check.as_ref().and_then(display_check::DisplayCheck::triangle);
+    diagram::show(
+        ui,
+        &DiagramContent {
+            locus: &app.explain.locus,
+            observer: &app.explain.observer,
+            spaces: &app.reference_spaces,
+            native: native.map(|t| (t, "this display")),
+            markers: &markers,
+        },
+    );
+    ui.small("Hollow: where the color should be. Filled: where it was measured.");
+}
+
+fn patch_table(result: &SpaceResult, ui: &mut Ui) {
+    ui.collapsing(format!("All {} patches", result.space.short_name()), |ui| {
+        egui::Grid::new(("accuracy_patches", result.space.short_name())).striped(true).show(ui, |ui| {
+            for h in ["", "Patch", "Requested", "Target xy", "Measured xy", "Y (of white)", "cd/m²", "ΔE₀₀", "adapted", ""] {
+                ui.strong(h);
+            }
+            ui.end_row();
+            for p in &result.patches {
+                ui.label(RichText::new("■").color(swatch(p)));
+                ui.label(p.patch.name);
+                ui.label(p.patch.color.label());
+                ui.label(fmt_xy(p.target_xy));
+                ui.label(fmt_xy(p.measured_xy));
+                ui.label(format!("{:.1}% (target {:.1}%)", p.measured_y * 100.0, p.target_y * 100.0));
+                ui.label(fmt_nits(p.measured));
+                ui.label(RichText::new(format!("{:.2}", p.delta_e)).color(if p.reproducible {
+                    de_color(p.delta_e)
+                } else {
+                    Color32::GRAY
+                }));
+                ui.label(format!("{:.2}", p.delta_e_adapted));
+                ui.label(if p.reproducible { "" } else { "beyond panel" });
+                ui.end_row();
+            }
+        });
+    });
+}
+
+fn fmt_xy(xy: Option<crate::color::xyz::Xy>) -> String {
+    xy.map_or("—".into(), |xy| format!("{:.4}, {:.4}", xy.x, xy.y))
+}
+
+fn fmt_nits(xyz: Xyz) -> String {
+    format!("{:.2}", xyz.y)
 }

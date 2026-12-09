@@ -150,6 +150,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> App {
+        super::dpi_drag::install(cc);
         let ctx = cc.egui_ctx.clone();
         let worker = Worker::spawn(move || ctx.request_repaint());
         worker.send(Request::Connect(UnlockPolicy::UserKeysOnly));

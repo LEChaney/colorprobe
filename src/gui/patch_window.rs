@@ -23,7 +23,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
 
 use super::patch_protocol::{Command, Report, SwapColor};
 
@@ -104,7 +104,10 @@ impl ApplicationHandler<Command> for PatchApp {
         }
         let attrs = Window::default_attributes()
             .with_title("colorprobe patch")
-            .with_inner_size(LogicalSize::new(420.0, 420.0));
+            .with_inner_size(LogicalSize::new(420.0, 420.0))
+            // Stay above every other window, so a click elsewhere during a
+            // run can't hide the patch from the instrument.
+            .with_window_level(WindowLevel::AlwaysOnTop);
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {

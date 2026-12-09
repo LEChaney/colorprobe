@@ -12,6 +12,7 @@ pub mod app;
 pub mod check_tab;
 pub mod diagram;
 pub mod learn_tab;
+pub mod dpi_drag;
 pub mod patch;
 pub mod patch_protocol;
 pub mod patch_window;

@@ -82,6 +82,13 @@ enum Command {
         #[arg(long, default_value_t = 64)]
         steps: usize,
     },
+    /// Measure a list of 8-bit colors, e.g. "117,117,117;116,116,116".
+    Patches {
+        #[arg(long)]
+        ccss: Option<PathBuf>,
+        /// Colors separated by semicolons.
+        colors: String,
+    },
     /// Show what a display profile (.icc/.icm) contains: primaries, vcgt, MHC2.
     Profile {
         /// Path to the profile, or a file name in the Windows color folder.
@@ -118,6 +125,13 @@ fn main() -> Result<()> {
         Command::PatchWindow => colorprobe::gui::patch_window::run(),
         Command::Profile { file } => show_profile(&file),
         Command::Ramp { ccss, from, to, steps } => display_test::ramp(ccss.as_deref(), from, to, steps),
+        Command::Patches { ccss, colors } => {
+            let list = colors
+                .split(';')
+                .map(|c| parse_rgb(c).map_err(anyhow::Error::msg))
+                .collect::<Result<Vec<_>>>()?;
+            display_test::patches(ccss.as_deref(), &list)
+        }
         Command::TestDisplay {
             ccss,
             no_native,

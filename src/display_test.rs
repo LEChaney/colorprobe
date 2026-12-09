@@ -305,6 +305,29 @@ pub fn ramp(ccss: Option<&Path>, from: [u8; 3], to: [u8; 3], steps: usize) -> Re
     Ok(())
 }
 
+/// Measure a list of 8-bit colors (untagged) and print each reading next
+/// to the sRGB chromaticity it should have.
+pub fn patches(ccss: Option<&Path>, colors: &[[u8; 3]]) -> Result<()> {
+    let mut runner = Runner::open(ccss)?;
+    let mut rows = Vec::new();
+    for rgb in colors {
+        let xyz = runner.show_and_measure(&format!("{},{},{}", rgb[0], rgb[1], rgb[2]), PatchColor::Untagged8(*rgb))?;
+        rows.push((*rgb, xyz));
+    }
+    runner.window.send(&Command::Quit);
+    println!("  {:<13} {:>10} {:>15} {:>15}", "rgb", "cd/m²", "measured xy", "sRGB target xy");
+    for (rgb, xyz) in rows {
+        println!(
+            "  {:<13} {:>10.3} {:>15} {:>15}",
+            format!("{},{},{}", rgb[0], rgb[1], rgb[2]),
+            xyz.y,
+            fmt_xy(xyz.xy()),
+            fmt_xy(PatchColor::Untagged8(rgb).target_xy()),
+        );
+    }
+    Ok(())
+}
+
 /// Parse "srgb,p3,adobe,rec2020" (or "all").
 pub fn parse_spaces(s: &str) -> Result<Vec<TestSpace>, String> {
     use colorprobe::color::patch_color::StandardSpace;

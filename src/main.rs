@@ -107,10 +107,11 @@ enum Command {
         /// Comma-separated: sdr, gamut, hdr, images.
         #[arg(long, default_value = "sdr,gamut,hdr")]
         suites: String,
-        /// Patch size as a fraction of the screen (OLEDs dim large bright
-        /// areas: try 0.1 to see how much).
-        #[arg(long, default_value_t = 1.0)]
-        area: f64,
+        /// Patch sizes as fractions of the screen, comma-separated. With two,
+        /// every test runs at both and the readings are compared (OLEDs dim
+        /// large bright areas).
+        #[arg(long, default_value = "0.1,1")]
+        area: String,
         /// Wait after each patch is drawn before measuring, in ms (HDR
         /// brightness can ramp in over a second on some devices).
         #[arg(long, default_value_t = 1500)]
@@ -169,7 +170,12 @@ fn main() -> Result<()> {
         Command::Profile { file } => show_profile(&file),
         Command::WebProbe { ccss, port, bind, suites, area, settle_ms } => {
             let suites = colorprobe::web_probe::suite::Suite::parse(&suites).map_err(anyhow::Error::msg)?;
-            web_test::run(ccss.as_deref(), &bind, port, &suites, area, settle_ms)
+            let areas = area
+                .split(',')
+                .map(|a| a.trim().parse::<f64>().map(|v| v.clamp(0.01, 1.0)))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| anyhow::anyhow!("--area takes numbers like 0.1,1"))?;
+            web_test::run(ccss.as_deref(), &bind, port, &suites, &areas, settle_ms)
         }
         Command::Calibrate { ccss, white, tone, skip_baseline } => {
             let white = match white.to_ascii_lowercase().as_str() {

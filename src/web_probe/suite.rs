@@ -255,6 +255,21 @@ fn images_report(readings: &[Xyz]) -> String {
     s
 }
 
+/// How a patch's reading changes between a small patch and the full
+/// screen. Large bright areas make many screens (OLED especially) dim.
+pub fn size_comparison(suite: Suite, small_area: f64, small: &[Xyz], full: &[Xyz]) -> String {
+    let mut s = format!("== {}: {:.0}% patch vs full screen ==
+", suite.name(), small_area * 100.0);
+    let _ = writeln!(s, "  {:<44} {:>10} {:>10} {:>7}", "patch", "small", "full", "full/small");
+    for ((p, a), b) in suite.patches().iter().zip(small).zip(full) {
+        let ratio = if a.y > 0.05 { format!("{:.3}", b.y / a.y) } else { String::new() };
+        let _ = writeln!(s, "  {:<44} {:>10.2} {:>10.2} {:>7}", p.label(), a.y, b.y, ratio);
+    }
+    s.push_str("  A ratio below 1 means the screen dims when more of it is bright (automatic brightness limiting).
+");
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

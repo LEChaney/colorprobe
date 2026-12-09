@@ -18,8 +18,13 @@ pub struct WebState {
     pub port: u16,
     /// Listen on the network (true) or only on this PC.
     pub lan: bool,
-    /// Patch size as a fraction of the screen.
+    /// Size of the small patch, as a fraction of the screen.
     pub area: f64,
+    /// Measure with the small patch / with the whole screen.
+    pub small_pass: bool,
+    pub full_pass: bool,
+    /// Showing the positioning target.
+    pub positioning: bool,
     /// Wait after the page has drawn a patch before measuring.
     pub settle_ms: u64,
     pub selected: [bool; 4],
@@ -34,7 +39,10 @@ impl Default for WebState {
             server: None,
             port: 8723,
             lan: true,
-            area: 1.0,
+            area: 0.1,
+            small_pass: true,
+            full_pass: true,
+            positioning: false,
             settle_ms: 1500,
             selected: [true, true, true, false],
             run: None,
@@ -46,8 +54,11 @@ impl Default for WebState {
 /// Progress through a web probe run.
 pub struct WebRun {
     pub suites: Vec<Suite>,
-    /// (index into `suites`, patch), in order.
-    pub patches: Vec<(usize, WebPatch)>,
+    /// Patch sizes measured, as fractions of the screen.
+    pub areas: Vec<f64>,
+    /// (index into `suites`, patch size, patch), in order: each suite at
+    /// each size before the next suite.
+    pub patches: Vec<(usize, f64, WebPatch)>,
     pub step: usize,
     pub results: Vec<Xyz>,
     /// Sequence number of the patch the page was asked to show.
@@ -58,27 +69,35 @@ pub struct WebRun {
 }
 
 impl WebRun {
-    pub fn new(suites: Vec<Suite>) -> WebRun {
-        let patches = suites
-            .iter()
-            .enumerate()
-            .flat_map(|(i, s)| s.patches().into_iter().map(move |p| (i, p)))
-            .collect();
-        WebRun { suites, patches, step: 0, results: Vec::new(), seq: 0, shown_at: None, waiting: false }
+    pub fn new(suites: Vec<Suite>, areas: Vec<f64>) -> WebRun {
+        let mut patches = Vec::new();
+        for (i, s) in suites.iter().enumerate() {
+            for &area in &areas {
+                patches.extend(s.patches().into_iter().map(|p| (i, area, p)));
+            }
+        }
+        WebRun { suites, areas, patches, step: 0, results: Vec::new(), seq: 0, shown_at: None, waiting: false }
     }
 
-    /// One report per suite, from the finished readings.
+    /// Reports from the finished readings: each suite at each patch size,
+    /// then a small-vs-full comparison when both were measured.
     pub fn reports(&self) -> Vec<String> {
+        let mut out = Vec::new();
         let mut at = 0;
-        self.suites
-            .iter()
-            .map(|s| {
-                let n = s.patches().len();
-                let r = s.report(&self.results[at..(at + n).min(self.results.len())]);
+        for s in &self.suites {
+            let n = s.patches().len();
+            let mut per_area = Vec::new();
+            for &area in &self.areas {
+                let readings = &self.results[at.min(self.results.len())..(at + n).min(self.results.len())];
                 at += n;
-                r
-            })
-            .collect()
+                out.push(format!("Patch size: {}\n{}", size_label(area), s.report(readings)));
+                per_area.push((area, readings));
+            }
+            if let [(small_area, small), (_, full)] = per_area[..] {
+                out.push(suite::size_comparison(*s, small_area, small, full));
+            }
+        }
+        out
     }
 }
 
@@ -154,9 +173,30 @@ fn controls(app: &mut App, ui: &mut Ui) {
     for (i, s) in Suite::ALL.iter().enumerate() {
         ui.checkbox(&mut app.web.selected[i], s.name()).on_hover_text(s.explanation());
     }
-    ui.add(egui::Slider::new(&mut app.web.area, 0.02..=1.0).text("patch size (of screen)")).on_hover_text(
-        "1.0 fills the screen, so the sensor always sits on the patch. OLED screens dim large bright areas (ABL): compare with a smaller patch (0.1 is the usual HDR test size) to see how much.",
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut app.web.small_pass, "Small patch");
+        ui.add_enabled(app.web.small_pass, egui::Slider::new(&mut app.web.area, 0.02..=0.5).text("of screen"));
+    });
+    ui.checkbox(&mut app.web.full_pass, "Full screen").on_hover_text(
+        "With both ticked, every test runs twice and the results are compared. OLED screens dim when more \
+         of the screen is bright (automatic brightness limiting); 10% is the usual HDR test size.",
     );
+    let has_server = app.web.server.is_some();
+    let label = if app.web.positioning { "Done positioning" } else { "Position the sensor" };
+    if ui
+        .add_enabled(has_server && app.web.run.is_none(), egui::Button::new(label))
+        .on_hover_text("Shows a gray square of the small patch's size with a crosshair: center the sensor on the cross.")
+        .clicked()
+    {
+        app.web.positioning = !app.web.positioning;
+        if let Some(server) = &app.web.server {
+            if app.web.positioning {
+                server.set(&WebPatch::Target, app.web.area);
+            } else {
+                server.set(&WebPatch::Css("#000".into()), 1.0);
+            }
+        }
+    }
     ui.add(egui::Slider::new(&mut app.web.settle_ms, 300..=4000).text("settle (ms)")).on_hover_text(
         "Wait after the page draws a patch. Phones and tablets fade HDR brightness in over about a second.",
     );
@@ -172,7 +212,10 @@ fn controls(app: &mut App, ui: &mut Ui) {
                 app.web.run = None;
             }
         } else {
-            let can = connected && app.is_ready() && app.web.selected.iter().any(|b| *b);
+            let can = connected
+                && app.is_ready()
+                && app.web.selected.iter().any(|b| *b)
+                && (app.web.small_pass || app.web.full_pass);
             if ui.add_enabled(can, egui::Button::new("Run tests")).clicked() {
                 app.start_web_run();
             }
@@ -184,8 +227,8 @@ fn controls(app: &mut App, ui: &mut Ui) {
     if let Some(run) = &app.web.run {
         let total = run.patches.len();
         ui.add(egui::ProgressBar::new(run.step as f32 / total.max(1) as f32).text(format!("{} / {total}", run.step)));
-        if let Some((_, p)) = run.patches.get(run.step) {
-            ui.small(p.label());
+        if let Some((_, area, p)) = run.patches.get(run.step) {
+            ui.small(format!("{} ({})", p.label(), size_label(*area)));
         }
     }
 }
@@ -201,6 +244,10 @@ fn results(app: &mut App, ui: &mut Ui) {
             ui.add_space(8.0);
         }
     });
+}
+
+fn size_label(area: f64) -> String {
+    if area >= 0.999 { "full screen".into() } else { format!("{:.0}% of the screen", area * 100.0) }
 }
 
 /// A recognizable name from a user agent string.

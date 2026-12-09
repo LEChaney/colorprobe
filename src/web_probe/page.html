@@ -68,7 +68,15 @@ async function apply(s) {
   const side = Math.sqrt(s.area || 1) * 100;
   patch.style.width = side + "vw";
   patch.style.height = side + "vh";
-  if (s.kind === "css") {
+  patch.style.outline = "none";
+  if (s.kind === "target") {
+    // Gray square with a crosshair: center the sensor on the cross.
+    img.style.display = "none";
+    patch.style.background =
+      "linear-gradient(#fff, #fff) center / 3px 100% no-repeat, " +
+      "linear-gradient(#fff, #fff) center / 100% 3px no-repeat, #6a6a6a";
+    patch.style.outline = "3px solid #fff";
+  } else if (s.kind === "css") {
     img.style.display = "none";
     patch.style.background = s.css;
   } else if (s.kind === "img") {

@@ -34,6 +34,8 @@ pub enum WebPatch {
     Png8 { rgb: [u8; 3], tag: Option<(Primaries, Transfer)> },
     /// A 16-bit PNG, usually tagged (e.g. BT.2020 + PQ for HDR).
     Png16 { rgb: [u16; 3], tag: Option<(Primaries, Transfer)> },
+    /// A gray square with a crosshair, for placing the sensor.
+    Target,
 }
 
 impl WebPatch {
@@ -54,12 +56,13 @@ impl WebPatch {
             WebPatch::Css(c) => format!("CSS {c}"),
             WebPatch::Png8 { rgb, tag } => format!("PNG8 {rgb:?} {}", tag_label(*tag)),
             WebPatch::Png16 { rgb, tag } => format!("PNG16 {rgb:?} {}", tag_label(*tag)),
+            WebPatch::Target => "positioning target".into(),
         }
     }
 
     fn png(&self) -> Option<Vec<u8>> {
         match self {
-            WebPatch::Css(_) => None,
+            WebPatch::Css(_) | WebPatch::Target => None,
             WebPatch::Png8 { rgb, tag } => Some(png::solid8(*rgb, 16, *tag)),
             WebPatch::Png16 { rgb, tag } => Some(png::solid16(*rgb, 16, *tag)),
         }
@@ -307,6 +310,7 @@ fn state_json(st: &State) -> String {
             let css: String = css.chars().filter(|c| !matches!(c, '"' | '\\' | '<' | '>')).collect();
             format!("{{\"seq\":{},\"kind\":\"css\",\"css\":\"{css}\",\"area\":{area}}}", st.seq)
         }
+        Some(WebPatch::Target) => format!("{{\"seq\":{},\"kind\":\"target\",\"area\":{area}}}", st.seq),
         Some(_) => format!("{{\"seq\":{0},\"kind\":\"img\",\"src\":\"/patch/{0}.png\",\"area\":{area}}}", st.seq),
     }
 }

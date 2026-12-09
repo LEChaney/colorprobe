@@ -552,9 +552,17 @@ impl App {
         let suites: Vec<Suite> =
             Suite::ALL.into_iter().zip(self.web.selected).filter_map(|(s, on)| on.then_some(s)).collect();
         let Some(server) = &self.web.server else { return };
-        let mut run = WebRun::new(suites);
-        let Some((_, first)) = run.patches.first() else { return };
-        run.seq = server.set(first, self.web.area);
+        let mut areas = Vec::new();
+        if self.web.small_pass {
+            areas.push(self.web.area);
+        }
+        if self.web.full_pass {
+            areas.push(1.0);
+        }
+        let mut run = WebRun::new(suites, areas);
+        let Some((_, area, first)) = run.patches.first() else { return };
+        run.seq = server.set(first, *area);
+        self.web.positioning = false;
         self.web.run = Some(run);
     }
 
@@ -564,8 +572,8 @@ impl App {
         run.step += 1;
         run.waiting = false;
         run.shown_at = None;
-        if let Some((_, next)) = run.patches.get(run.step) {
-            run.seq = server.set(next, self.web.area);
+        if let Some((_, area, next)) = run.patches.get(run.step) {
+            run.seq = server.set(next, *area);
             return;
         }
         let reports = run.reports();

@@ -32,6 +32,11 @@ Display Pro HL on Windows 11.
   far out, and the check confirms both readings agree. Optionally the check
   switches ACM off for its duration (and back on afterwards), so white and
   black are the panel's own too.
+* **Find the right spectral correction.** After the native check, every CCSS
+  file found (DisplayCAL, ArgyllCMS) is ranked by a sensor fingerprint: how
+  each of the panel's primaries splits across the three sensors, compared with
+  how each file's spectra would split. The Sensor tab plots the spectra inside
+  any CCSS file.
 * **Check color space accuracy.** The Display check's second test shows 15
   colors (white, grays, primaries, secondaries, muted colors) from each of
   sRGB, Display P3, Adobe RGB and Rec.2020, and scores each one with CIEDE2000
@@ -127,6 +132,7 @@ src/
 │   ├── rgb_space (sRGB, P3, Adobe RGB, Rec.2020, transfer curves), gamut
 │   ├── ccss (CCSS file parser) and calibration (sensor → XYZ matrix)
 │   ├── difference (CIELAB, CIEDE2000)
+│   ├── ccss_match (which correction fits: sensor fingerprint)
 │   └── patch_color (what is asked of the display: 8-bit untagged or scRGB)
 ├── explain/       numbers → plain-language insights and articles
 ├── platform/      what the OS does to colors (Windows SDR / ACM / HDR per display)

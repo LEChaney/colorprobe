@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 
 use colorprobe::color::patch_color::PatchColor;
+use colorprobe::color::{ccss, ccss_match};
 use colorprobe::color::xyz::Xyz;
 use colorprobe::device::measure::MeasureSettings;
 use colorprobe::explain::accuracy::{self, TestSpace};
@@ -100,6 +101,7 @@ pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace]) -> Result<()
         }
         print_insights(&display_check::summarize(&ctx, &c));
         println!();
+        print_ccss_ranking(&runner.session, &c);
         check = Some(c);
     }
 
@@ -152,4 +154,30 @@ pub fn parse_spaces(s: &str) -> Result<Vec<TestSpace>, String> {
             other => Err(format!("unknown space {other:?}; use srgb, p3, adobe, rec2020, all or none")),
         })
         .collect()
+}
+
+/// Which correction files' spectra behave most like this panel's primaries.
+fn print_ccss_ranking(session: &Session, check: &DisplayCheck) {
+    let cal = session.calibration();
+    let raw = [check.red, check.green, check.blue].map(|xyz| ccss_match::raw_from_xyz(cal, xyz));
+    let [Some(r), Some(g), Some(b)] = raw else { return };
+    let ranked = ccss_match::rank(&ccss::discover_files(), session.sensor_curves(), [r, g, b]);
+    if ranked.is_empty() {
+        return;
+    }
+    println!("== Which correction fits? (sensor fingerprint of the primaries; lower is closer) ==");
+    println!("  {:>6} {:>6} {:>6} {:>6}  file — technology", "mean", "red", "green", "blue");
+    for c in &ranked {
+        let p = c.score.per_primary;
+        println!(
+            "  {:>6.1} {:>6.1} {:>6.1} {:>6.1}  {} — {}",
+            c.score.mean,
+            p[0],
+            p[1],
+            p[2],
+            ccss_match::short_name(&c.path),
+            c.technology
+        );
+    }
+    println!();
 }

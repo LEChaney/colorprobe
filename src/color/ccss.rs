@@ -175,6 +175,10 @@ pub fn discover_files() -> Vec<std::path::PathBuf> {
             roots.push(base.join("colorprobe"));
         }
     }
+    // ArgyllCMS's oeminst installs system-wide files here.
+    if let Some(base) = std::env::var_os("PROGRAMDATA").map(PathBuf::from) {
+        roots.push(base.join("ArgyllCMS"));
+    }
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         roots.push(home.join(".local/share/DisplayCAL"));
         roots.push(home.join(".local/share/ArgyllCMS"));

@@ -9,7 +9,7 @@ use egui::{Color32, RichText};
 
 use crate::color::calibration::{Calibration, CalibrationSource};
 use crate::color::patch_color::{PatchColor, StandardSpace};
-use crate::color::ccss;
+use crate::color::{ccss, ccss_match};
 use crate::color::rgb_space::RgbSpace;
 use crate::color::xyz::Xyz;
 use crate::device::Identity;
@@ -114,6 +114,10 @@ pub struct App {
     next_tag: u64,
     pub check: Option<CheckRun>,
     pub last_check: Option<DisplayCheck>,
+    /// Correction files ranked by how well they fit the last check's primaries.
+    pub ccss_ranking: Vec<ccss_match::Candidate>,
+    /// The correction file shown in the Sensor tab's spectrum viewer.
+    pub spectrum_file: Option<PathBuf>,
     /// Which spaces the accuracy test covers (in [`TestSpace::ALL`] order).
     pub accuracy_selected: [bool; 4],
     pub last_accuracy: Vec<SpaceResult>,
@@ -175,6 +179,8 @@ impl App {
             next_tag: 1,
             check: None,
             last_check: None,
+            ccss_ranking: Vec::new(),
+            spectrum_file: None,
             accuracy_selected: [true; 4],
             last_accuracy: Vec::new(),
             last_accuracy_mode: None,
@@ -205,6 +211,16 @@ impl App {
 
     pub fn use_generic(&mut self) {
         self.worker.send(Request::UseGeneric);
+    }
+
+    /// Rank the known correction files against a check's native primaries.
+    fn rank_corrections(&self, check: &DisplayCheck) -> Vec<ccss_match::Candidate> {
+        let (DeviceState::Ready { curves, .. }, Some(cal)) = (&self.device, &self.calibration) else {
+            return Vec::new();
+        };
+        let raw = [check.red, check.green, check.blue].map(|xyz| ccss_match::raw_from_xyz(cal, xyz));
+        let [Some(r), Some(g), Some(b)] = raw else { return Vec::new() };
+        ccss_match::rank(&self.ccss_files, curves, [r, g, b])
     }
 
     pub fn use_ccss(&mut self, path: PathBuf) {
@@ -437,6 +453,7 @@ impl App {
             return;
         }
         let check = DisplayCheck::from_native_results(&run.results, run.mode);
+        self.ccss_ranking = self.rank_corrections(&check);
         self.white_reference = Some(check.white);
         self.last_check = Some(check);
         self.check = None;

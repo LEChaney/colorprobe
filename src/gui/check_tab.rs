@@ -8,6 +8,7 @@
 
 use egui::{Color32, RichText, Ui};
 
+use crate::color::ccss_match;
 use crate::color::xyz::Xyz;
 use crate::explain::accuracy::{self, PatchResult, SpaceResult, TestSpace};
 use crate::explain::display_check;
@@ -155,6 +156,48 @@ fn native_section(app: &mut App, ui: &mut Ui) {
         );
         insight_list(&mut cols[1], &insights);
     });
+    correction_ranking(app, ui);
+}
+
+/// Which correction file's spectra behave most like this panel.
+fn correction_ranking(app: &mut App, ui: &mut Ui) {
+    if app.ccss_ranking.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new("Which spectral correction fits this display?")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.label(
+                "How a primary's light splits across the instrument's three sensors depends on                  the shape of its spectrum. For each correction file, this compares the split                  its sample spectra would give with the split measured for this panel's red,                  green and blue. Lower is closer; under about 15 is a good match, over 40 a                  different technology. It is strong evidence, not proof: three sensors see only                  a blurred view of a spectrum. The Sensor tab shows each file's spectra.",
+            );
+            let mut chosen = None;
+            egui::Grid::new("ccss_rank").striped(true).show(ui, |ui| {
+                for h in ["File", "Technology", "Red", "Green", "Blue", "Mean", ""] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for (i, c) in app.ccss_ranking.iter().take(10).enumerate() {
+                    let name = ccss_match::short_name(&c.path);
+                    if i == 0 {
+                        ui.strong(name);
+                    } else {
+                        ui.label(name);
+                    }
+                    ui.label(&c.technology);
+                    for v in c.score.per_primary {
+                        ui.monospace(format!("{v:.1}"));
+                    }
+                    ui.monospace(format!("{:.1}", c.score.mean));
+                    if ui.small_button("Use").on_hover_text(c.path.display().to_string()).clicked() {
+                        chosen = Some(c.path.clone());
+                    }
+                    ui.end_row();
+                }
+            });
+            if let Some(path) = chosen {
+                app.use_ccss(path);
+            }
+        });
 }
 
 // ----- 2. color space accuracy ----------------------------------------------

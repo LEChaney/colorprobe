@@ -10,10 +10,12 @@
 //! * [`gamut`] — gamut triangle coverage.
 //! * [`patch_color`] — what color is asked of the display, via 8-bit or scRGB.
 //! * [`ccss`] — reading display spectral sample files.
+//! * [`ccss_match`] — which correction file's spectra behave like this display.
 //! * [`calibration`] — the sensor-to-XYZ matrix and why it depends on the display.
 
 pub mod calibration;
 pub mod ccss;
+pub mod ccss_match;
 pub mod difference;
 pub mod gamut;
 pub mod locus;

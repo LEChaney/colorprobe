@@ -221,6 +221,19 @@ const TOPICS: &[Topic] = &[
                  same patch: the change in the reported white point is the size of the \
                  error a wrong choice would cause.",
             ),
+            (
+                "How to be sure",
+                "Strongest to weakest evidence: (1) a CCSS measured with a spectrometer on \
+                 your exact model (DisplayCAL's online correction database is searchable \
+                 by model); (2) the panel's backlight type from its datasheet or a review \
+                 that measured its spectrum; (3) the Display check's fingerprint test, which \
+                 measures how each of the panel's primaries splits across the three sensors \
+                 and ranks every CCSS file by how closely its spectra would split the same \
+                 way. A clear winner of the same technology as the datasheet is about as \
+                 certain as you can get without a spectrometer. Only a spectrometer \
+                 measures the spectrum itself; a colorimeter sees a blurred, three-number \
+                 view of it.",
+            ),
         ],
     },
     Topic {

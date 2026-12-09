@@ -3,10 +3,14 @@
 //! Shows the identity, the raw sensor frequencies of the last reading, the
 //! calibration matrix, and a plot of this unit's factory-measured sensor
 //! curves next to the eye's color matching functions. The gap between those
-//! two sets of curves is why spectral corrections exist.
+//! two sets of curves is why spectral corrections exist. Last, a viewer for
+//! the spectra inside a correction (CCSS) file.
 
 use egui::{Align2, Color32, FontId, Pos2, Sense, Shape, Stroke, Ui, Vec2};
 
+use crate::color::ccss::Ccss;
+use crate::color::observer::Observer;
+use crate::color::rgb_space::RgbSpace;
 use crate::color::spectrum::Spectrum;
 use crate::device::measure::ChannelMethod;
 
@@ -14,7 +18,11 @@ use super::app::{App, DeviceState};
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     egui::CentralPanel::default().show(ui, |ui| {
-        egui::ScrollArea::vertical().show(ui, |ui| contents(app, ui));
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            contents(app, ui);
+            ui.add_space(12.0);
+            spectrum_viewer(app, ui);
+        });
     });
 }
 
@@ -111,6 +119,81 @@ fn contents(app: &App, ui: &mut Ui) {
          partly subtracted using the green sensor. These corrections are exact only for \
          spectra like the ones the matrix was fitted to.",
     );
+}
+
+/// Pick a correction file and plot the display spectra inside it.
+fn spectrum_viewer(app: &mut App, ui: &mut Ui) {
+    ui.heading("Inside a spectral correction file");
+    ui.label(
+        "A CCSS file is a handful of emission spectra measured from a type of display with a          spectrometer: usually its white, red, green and blue. Spiky lines mean phosphors or          quantum dots, a narrow blue spike plus one broad yellow hump means a white-LED          backlight, three clean narrow peaks mean OLED. The correction fits the sensor-to-XYZ          matrix to these spectra, so it is right only for displays whose light looks like them.",
+    );
+    let files = app.ccss_files.clone();
+    let current = app.spectrum_file.clone().or_else(|| files.first().cloned());
+    let name = |p: &std::path::Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("spectrum_file")
+            .width(320.0)
+            .selected_text(current.as_deref().map(name).unwrap_or_else(|| "no CCSS files found".into()))
+            .show_ui(ui, |ui| {
+                for f in &files {
+                    if ui.selectable_label(current.as_ref() == Some(f), name(f)).clicked() {
+                        app.spectrum_file = Some(f.clone());
+                    }
+                }
+            });
+        if ui.button("Open file…").clicked()
+            && let Some(path) = rfd::FileDialog::new().add_filter("CCSS", &["ccss"]).pick_file()
+        {
+            app.spectrum_file = Some(path);
+        }
+    });
+    let Some(path) = app.spectrum_file.clone().or(current) else { return };
+    let ccss = match Ccss::load(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            ui.colored_label(Color32::LIGHT_RED, format!("Could not read {}: {e}", path.display()));
+            return;
+        }
+    };
+
+    egui::Grid::new("ccss_keywords").show(ui, |ui| {
+        let mut row = |k: &str, v: String| {
+            ui.strong(k);
+            ui.label(v);
+            ui.end_row();
+        };
+        row("Display", ccss.display().to_owned());
+        row("Technology", ccss.technology().to_owned());
+        for (k, label) in [("ORIGINATOR", "Made by"), ("CREATED", "Created"), ("REFERENCE", "Measured with")] {
+            if let Some(v) = ccss.keyword(k) {
+                row(label, v.trim_matches('"').to_owned());
+            }
+        }
+        if let Some(s) = ccss.spectra.first() {
+            row(
+                "Samples",
+                format!("{} spectra, {:.0}–{:.0} nm in {:.0} nm steps", ccss.spectra.len(), s.start_nm(), s.end_nm(), s.step_nm()),
+            );
+        }
+    });
+
+    let obs = &app.explain.observer;
+    let colors: Vec<Color32> = ccss.spectra.iter().map(|s| spectrum_color(obs, s)).collect();
+    let series: Vec<(&Spectrum, Color32, bool)> =
+        ccss.spectra.iter().zip(&colors).map(|(s, c)| (s, *c, false)).collect();
+    curve_plot(ui, &series);
+    ui.small(
+        "Each spectrum is drawn in its own color (the color it would appear) and scaled to peak          1. Spectra that look alike at a glance can still differ where the instrument's sensors          and your eye disagree; that is what the Display check's fingerprint test probes.",
+    );
+}
+
+/// The color a spectrum appears, as an sRGB swatch brightened to full scale.
+fn spectrum_color(obs: &Observer, s: &Spectrum) -> Color32 {
+    let srgb = RgbSpace::srgb();
+    let lin = srgb.xyz_to_rgb().apply(obs.tristimulus(s)).map(|v| v.max(0.0));
+    let peak = lin.iter().cloned().fold(0.0, f64::max).max(1e-12);
+    let [r, g, b] = lin.map(|v| (srgb.transfer.encode(v / peak) * 255.0).round() as u8);
+    Color32::from_rgb(r, g, b)
 }
 
 /// A minimal line plot of spectra over 380–730 nm, each normalized to peak 1.

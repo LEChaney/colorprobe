@@ -223,6 +223,30 @@ pub fn refine_matrix(current: &Mat3, measured: &Mat3, k: f64) -> Option<Mat3> {
     Some(scale(*current * x * measured.inverse()?, k))
 }
 
+/// Per-channel gains that put white where the primaries say it should be.
+///
+/// The matrix is fitted to the three primaries, which assumes the display
+/// adds light linearly: white = red + green + blue. Real panels deviate a
+/// little (the channels' tables, their interaction), so white can land off
+/// D65 even when every primary is right. `predicted` is the sum of the
+/// measured primaries (black subtracted), `measured` the white they should
+/// add up to, both with the same matrix installed. The gains are found in
+/// the display's own channels (`response`) and applied to the BT.2020 wire
+/// channels the matrix feeds, so the primaries' colors don't move; only
+/// their balance does. Returns the XYZ→XYZ correction to put after the
+/// matrix (`correction · matrix`), or `None` if the readings make no sense.
+pub fn white_correction(response: &Mat3, predicted: [f64; 3], measured: [f64; 3]) -> Option<(Mat3, [f64; 3])> {
+    let to_channels = response.inverse()?;
+    let want = to_channels.apply(predicted);
+    let got = to_channels.apply(measured);
+    if want.iter().chain(&got).any(|v| *v <= 0.0) {
+        return None;
+    }
+    let gains: [f64; 3] = std::array::from_fn(|c| want[c] / got[c]);
+    let b = RgbSpace::rec2020().rgb_to_xyz();
+    Some((b * Mat3::diagonal(gains) * b.inverse()?, gains))
+}
+
 /// The HDR profile. `primaries` are declared as metadata only (in HDR they
 /// don't affect the conversion); `None` declares BT.2020.
 pub fn hdr_profile(
@@ -273,6 +297,21 @@ pub fn identity_luts() -> [Vec<f64>; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn white_correction_undoes_a_channel_imbalance() {
+        // A display whose white comes out with red 3% high and blue 2% low
+        // relative to what its primaries add up to.
+        let response = RgbSpace::rec2020().rgb_to_xyz();
+        let predicted = response.apply([60.0, 60.0, 60.0]);
+        let measured = response.apply([61.8, 60.0, 58.8]);
+        let (c, gains) = white_correction(&response, predicted, measured).unwrap();
+        assert!((gains[0] - 60.0 / 61.8).abs() < 1e-9 && (gains[2] - 60.0 / 58.8).abs() < 1e-9);
+        let fixed = c.apply(measured);
+        for i in 0..3 {
+            assert!((fixed[i] - predicted[i]).abs() < 1e-6, "{fixed:?} vs {predicted:?}");
+        }
+    }
 
     /// A fake HDR display: renders BT.2020 accurately but at 0.8 × level,
     /// each channel with a slightly wrong curve, and a peak at 600 cd/m².

@@ -427,21 +427,25 @@ impl Flow {
                 self.phase = Phase::Primaries;
                 let mut patches = vec![("black".to_owned(), self.nits([0.0; 3]))];
                 patches.extend(self.reference_patches());
+                let w = hdr::REFERENCE_WHITE;
+                patches.push((format!("white ({w:.0} cd/m²)"), self.nits([w; 3])));
                 Ok(Some(Batch { title: "Checking how Windows applies it", patches, settle_first: PROFILE_SETTLE, wait_for: None }))
             }
             Phase::Primaries => {
-                let [black, r, g, b] = readings else { return Err("expected 4 readings".into()) };
+                let [black, r, g, b, white] = readings else { return Err("expected 5 readings".into()) };
                 let col = |p: &Xyz| [p.x - black.x, p.y - black.y, p.z - black.z];
                 let measured = Mat3::from_columns(col(r), col(g), col(b));
-                let (Some(model), Some(first)) = (&self.hdr_model, &self.first) else {
+                let (Some(model), Some(first)) = (self.hdr_model.clone(), self.first) else {
                     return Err("calibration state lost".into());
                 };
+                let (model, first) = (&model, &first);
                 if let Some(bare) = &self.hdr_bare {
                     check_hdr_profile_applied(first, bare, &[*r, *g, *b])?;
                 }
                 let refined = hdr::refine_matrix(first, &measured, model.scale).ok_or("measured colors are not independent")?;
                 let _ = writeln!(self.report, "Matrix after pass 1:\n{}\nRefined:\n{}", fmt_mat(first), fmt_mat(&refined));
                 check_refinement(first, &refined)?;
+                let refined = self.balance_white(model, &refined, [col(r), col(g), col(b)], col(white));
                 let profile = self.hdr_calibrated(model, &refined, format!("colorprobe HDR calibration {}", timestamp()));
                 let name = self.final_name.clone();
                 self.install_as_default(&name, &profile)?;
@@ -468,6 +472,39 @@ impl Flow {
                 Ok(None)
             }
             Phase::Done => Ok(None),
+        }
+    }
+
+    /// Correct white for the panel's deviation from simple addition: with
+    /// the pass 1 matrix, `white` should have equalled red + green + blue.
+    /// Big gains mean something else went wrong, so they are reported and
+    /// not applied.
+    fn balance_white(&mut self, model: &HdrModel, matrix: &Mat3, primaries: [[f64; 3]; 3], white: [f64; 3]) -> Mat3 {
+        let predicted: [f64; 3] = std::array::from_fn(|i| primaries.iter().map(|p| p[i]).sum());
+        let xy = |v: [f64; 3]| Xyz::from_array(v).xy().unwrap_or(Xy { x: 0.0, y: 0.0 });
+        let (p, m) = (xy(predicted), xy(white));
+        let _ = write!(
+            self.report,
+            "White at {:.0} cd/m²: red + green + blue give {:.4},{:.4}, white measured {:.4},{:.4}",
+            hdr::REFERENCE_WHITE, p.x, p.y, m.x, m.y
+        );
+        match hdr::white_correction(&model.response, predicted, white) {
+            Some((c, gains)) if gains.iter().all(|g| (0.9..=1.1).contains(g)) => {
+                let _ = writeln!(self.report, "; channel gains {:.3} {:.3} {:.3}", gains[0], gains[1], gains[2]);
+                c * *matrix
+            }
+            Some((_, gains)) => {
+                let _ = writeln!(
+                    self.report,
+                    "; gains {:.3} {:.3} {:.3} are implausible, white left uncorrected",
+                    gains[0], gains[1], gains[2]
+                );
+                *matrix
+            }
+            None => {
+                let _ = writeln!(self.report, "; could not balance white");
+                *matrix
+            }
         }
     }
 

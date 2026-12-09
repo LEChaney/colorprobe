@@ -449,8 +449,8 @@ pub fn remove_profile_for(device_name: &str, name: &str, hdr: bool) -> Result<()
     .map_err(|e| format!("could not remove {name}: {e}"))
 }
 
-/// `ColorProfileGetDeviceCapabilities` (mscms.dll, icm.h in SDK 10.0.26100): what the
-/// driver says about MHC2 support on one display. Not in the `windows` crate.
+// `ColorProfileGetDeviceCapabilities` (mscms.dll, icm.h in SDK 10.0.26100): what the
+// driver says about MHC2 support on one display. Not in the `windows` crate.
 #[link(name = "mscms")]
 unsafe extern "system" {
     fn ColorProfileGetDeviceCapabilities(

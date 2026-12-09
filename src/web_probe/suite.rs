@@ -303,6 +303,30 @@ pub fn file_stamp() -> String {
     format!("{year:04}-{month:02}-{day:02} {:02}{:02}", rest / 3600, rest / 60 % 60)
 }
 
+/// Warn when SDR white, measured at several points of a run, changed by
+/// more than 10%: the device dimmed (heat, power limits, auto-dim or a
+/// brightness change) and readings from before and after don't compare.
+/// `whites` holds (step, suite, patch size, cd/m²) in run order.
+pub fn drift_warning(whites: &[(usize, Suite, f64, f64)]) -> Option<String> {
+    let first = whites.first()?;
+    let (lo, hi) = whites.iter().fold((f64::MAX, 0.0f64), |(lo, hi), w| (lo.min(w.3), hi.max(w.3)));
+    if hi < lo * 1.10 {
+        return None;
+    }
+    let mut s = format!(
+        "!! The screen's brightness changed during the run: SDR white measured from {lo:.1} to {hi:.1} cd/m².
+            Readings taken before and after the change don't compare. Likely causes: the device dimming to protect          itself from heat, auto-dim before auto-lock, auto-brightness, or the brightness slider moving.
+"
+    );
+    let mut last = first.3;
+    for w in whites {
+        let flag = if (w.3 / last - 1.0).abs() > 0.10 { "  <- changed" } else { "" };
+        let _ = writeln!(s, "   step {:>3}  {:<8} {:>4.0}% patch  {:8.1} cd/m²{flag}", w.0 + 1, w.1.name(), w.2 * 100.0, w.3);
+        last = w.3;
+    }
+    Some(s)
+}
+
 /// How a patch's reading changes between a small patch and the full
 /// screen. Large bright areas make many screens (OLED especially) dim.
 pub fn size_comparison(suite: Suite, small_area: f64, small: &[Xyz], full: &[Xyz]) -> String {

@@ -51,6 +51,16 @@ impl WebPatch {
     }
 
     /// Short description for logs.
+    /// Plain SDR white (CSS white or an untagged white PNG): measured several
+    /// times per run, so it shows whether the screen's brightness drifted.
+    pub fn is_sdr_white(&self) -> bool {
+        match self {
+            WebPatch::Css(c) => c == "#fff" || c == "rgb(255 255 255)",
+            WebPatch::Png8 { rgb: [255, 255, 255], tag: None } => true,
+            _ => false,
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             WebPatch::Css(c) => format!("CSS {c}"),

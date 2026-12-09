@@ -97,6 +97,17 @@ impl WebRun {
                 out.push(suite::size_comparison(*s, small_area, small, full));
             }
         }
+        let whites: Vec<_> = self
+            .patches
+            .iter()
+            .zip(&self.results)
+            .enumerate()
+            .filter(|(_, ((_, _, p), _))| p.is_sdr_white())
+            .map(|(i, ((s, area, _), xyz))| (i, self.suites[*s], *area, xyz.y))
+            .collect();
+        if let Some(w) = suite::drift_warning(&whites) {
+            out.insert(0, w);
+        }
         out
     }
 }

@@ -160,9 +160,9 @@ pub struct App {
     pub hdr_ladder_report: Option<String>,
     /// The MHC2 calibration in progress, if any.
     pub display_cal: Option<display_calibration::Flow>,
-    /// What the calibration aims for, and whether to measure "before".
+    /// What the calibration aims for, and its optional steps.
     pub cal_targets: Targets,
-    pub cal_skip_baseline: bool,
+    pub cal_steps: display_calibration::Steps,
     /// Report of the last calibration (finished or failed).
     pub display_cal_report: Option<String>,
     /// Which space's accuracy results are shown.
@@ -243,7 +243,7 @@ impl App {
             hdr_ladder_report: None,
             display_cal: None,
             cal_targets: Targets { white: WhiteTarget::D65, tone: TransferFunction::Gamma(2.2) },
-            cal_skip_baseline: false,
+            cal_steps: display_calibration::Steps::default(),
             display_cal_report: None,
             accuracy_view: 0,
             acm_off_during_check: false,
@@ -365,7 +365,7 @@ impl App {
             self.error = Some("Open the patch window on the display to calibrate first.".into());
             return;
         };
-        match display_calibration::Flow::start(&display, self.cal_targets, self.cal_skip_baseline) {
+        match display_calibration::Flow::start(&display, self.cal_targets, self.cal_steps) {
             Ok((flow, batch)) => {
                 self.display_cal = Some(flow);
                 self.display_cal_report = None;

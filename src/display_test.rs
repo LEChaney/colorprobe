@@ -34,14 +34,19 @@ pub(crate) struct Runner {
 
 impl Runner {
     pub(crate) fn show_and_measure(&mut self, label: &str, color: PatchColor) -> Result<Xyz> {
+        let xyz = self.show_and_measure_quietly(color)?;
+        eprintln!("  {label:<24} {:8.3} cd/m²", xyz.y);
+        Ok(xyz)
+    }
+
+    /// The same without printing the reading.
+    pub(crate) fn show_and_measure_quietly(&mut self, color: PatchColor) -> Result<Xyz> {
         let swap = swap_color_for(color, self.display.as_ref());
         if !self.window.send(&Command::Color(swap)) {
             bail!("the patch window closed");
         }
         std::thread::sleep(SETTLE);
-        let m = self.session.measure(&self.settings)?;
-        eprintln!("  {label:<24} {:8.3} cd/m²", m.xyz.y);
-        Ok(m.xyz)
+        Ok(self.session.measure(&self.settings)?.xyz)
     }
 }
 

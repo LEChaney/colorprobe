@@ -100,8 +100,18 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
             ui.selectable_value(white, WhiteTarget::Native, "panel's own")
                 .on_hover_text("Full brightness, colors adapted to the panel's white.");
         });
-        ui.checkbox(&mut app.cal_skip_baseline, "Skip the \"before\" accuracy check");
+        ui.checkbox(&mut app.cal_steps.skip_baseline, "Skip the \"before\" accuracy check");
+        ui.add_enabled(
+            app.cal_targets.white == WhiteTarget::D65,
+            egui::Checkbox::new(&mut app.cal_steps.adjust_white, "Adjust white with the monitor's own sliders first"),
+        )
+        .on_hover_text(
+            "For monitors with red, green and blue gain sliders. A live readout shows which one to move. \
+             The less white the profile has to correct, the more of the signal's levels are left for \
+             smooth gradients. Not needed if white is already close to D65.",
+        );
     });
+    white_adjustment(app, ui);
     let acm = matches!(mode, Some(ColorMode::AutoColorManaged | ColorMode::Hdr));
     ui.horizontal(|ui| {
         if ui
@@ -120,6 +130,57 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
         }
         ui.monospace(report);
     }
+}
+
+/// The live readout while the user balances white on the monitor.
+fn white_adjustment(app: &mut App, ui: &mut Ui) {
+    use crate::color::white_balance::Advice;
+
+    let Some(balance) = app.display_cal.as_ref().and_then(|f| f.white_balance()).copied() else { return };
+    let good = Color32::from_rgb(40, 160, 60);
+    let work = Color32::from_rgb(230, 160, 40);
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.heading("Adjust white on the monitor");
+        ui.label(
+            "Use the red, green and blue gain sliders in the monitor's menu or its software. Make one small \
+             change, then wait for the readout to follow (a second or two). Set brightness here too. Lowering a \
+             channel dims white a little, so raise the brightness if you need it back.",
+        );
+        ui.add_space(4.0);
+        let color = if balance.close_enough() { good } else { work };
+        ui.label(RichText::new(balance.summary()).size(22.0).strong().color(color));
+        egui::Grid::new("white_balance").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+            for ((name, excess), advice) in ["Red", "Green", "Blue"].iter().zip(balance.excess).zip(balance.advice()) {
+                ui.label(*name);
+                // A full bar is 20% too strong.
+                ui.add(
+                    egui::ProgressBar::new((excess / 0.2).min(1.0) as f32)
+                        .desired_width(220.0)
+                        .text(format!("{:.1}% too strong", excess * 100.0))
+                        .fill(if advice == Advice::Keep { good } else { work }),
+                );
+                ui.label(match advice {
+                    Advice::Keep => "leave",
+                    Advice::LowerSlightly => "lower slightly",
+                    Advice::Lower => "lower",
+                });
+                ui.end_row();
+            }
+        });
+        if let Some(xy) = balance.white.xy() {
+            ui.label(format!(
+                "White {:.4}, {:.4} (D65 is 0.3127, 0.3290), Δu′v′ {:.4}, {:.0} cd/m²",
+                xy.x, xy.y, balance.delta_uv, balance.white.y
+            ));
+        }
+        ui.add_space(4.0);
+        if ui.button(RichText::new("Done, continue calibrating").strong()).clicked()
+            && let Some(flow) = app.display_cal.as_mut()
+        {
+            flow.finish_white_adjustment();
+        }
+        ui.small("Don't change the monitor's settings after this: the profile only fits the settings it was made with.");
+    });
 }
 
 // ----- Windows' own HDR path --------------------------------------------------

@@ -11,6 +11,10 @@
 //! 2. a first calibrated profile, to see what Windows actually does with it;
 //! 3. the refined calibrated profile, which stays as the default.
 //!
+//! Optionally, between 1 and 2, the user first adjusts white with the
+//! monitor's own RGB sliders while the same batch of one white patch repeats
+//! ([`Flow::white_balance`]), until [`Flow::finish_white_adjustment`].
+//!
 //! The previous default stays associated with the display, so it can be
 //! chosen again in Settings → Display → Color profile.
 
@@ -24,6 +28,7 @@ use crate::color::mhc2_calibration::{self as cal, NativeMeasurements, NativeMode
 use crate::color::mhc2_hdr::{self as hdr, HdrMeasurements, HdrModel};
 use crate::color::patch_color::PatchColor;
 use crate::color::temperature::D65;
+use crate::color::white_balance::WhiteBalance;
 use crate::color::xyz::{Xy, Xyz};
 use crate::explain::accuracy::{self, SpaceResult, TestSpace};
 use crate::platform::{self, ColorMode, DisplayInfo};
@@ -34,6 +39,8 @@ const LEVELS: [u8; 19] = [8, 16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 144, 160,
 const GRAYS: [u8; 10] = [26, 51, 77, 102, 128, 153, 179, 204, 230, 255];
 /// Time for Windows to load a newly associated profile.
 pub const PROFILE_SETTLE: Duration = Duration::from_secs(4);
+/// Time for the monitor to settle after the last slider change.
+const WHITE_SETTLE: Duration = Duration::from_secs(3);
 /// Give up if Windows hasn't loaded a new profile after this long.
 pub const PROFILE_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -67,9 +74,22 @@ pub struct Batch {
     pub wait_for: Option<ProfileWait>,
 }
 
+/// What to do besides the calibration itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Steps {
+    /// Don't measure the "before" accuracy.
+    pub skip_baseline: bool,
+    /// Let the user adjust white on the monitor first (SDR, D65 target).
+    pub adjust_white: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Baseline,
+    /// The primaries and white, to base the slider advice on.
+    WhiteStart,
+    /// White again and again while the user moves the sliders.
+    WhiteAdjust,
     Native,
     Primaries,
     After,
@@ -87,6 +107,14 @@ pub struct Flow {
     /// Profiles this run installed, in order.
     installed: Vec<String>,
     phase: Phase,
+    steps: Steps,
+    /// The panel's primaries, for the slider advice.
+    white_primaries: Option<[Xyz; 3]>,
+    /// White before any adjustment, and now.
+    white_start: Option<WhiteBalance>,
+    white_now: Option<WhiteBalance>,
+    /// The user is done adjusting white.
+    white_done: bool,
     baseline: Option<SpaceResult>,
     model: Option<NativeModel>,
     first: Option<Mat3>,
@@ -112,8 +140,13 @@ pub struct Flow {
 impl Flow {
     /// Check the display can be calibrated and return the first batch. With
     /// `skip_baseline`, this already installs the pass-through profile.
-    pub fn start(display: &DisplayInfo, targets: Targets, skip_baseline: bool) -> Result<(Flow, Batch), String> {
+    pub fn start(display: &DisplayInfo, targets: Targets, steps: Steps) -> Result<(Flow, Batch), String> {
         let hdr = display.mode == ColorMode::Hdr;
+        let steps = Steps {
+            // Aiming for the panel's own white, or in HDR, there is nothing to aim the sliders at.
+            adjust_white: steps.adjust_white && !hdr && targets.white == WhiteTarget::D65,
+            ..steps
+        };
         let sdr_white = display.sdr_white_nits.unwrap_or(0.0);
         match display.mode {
             ColorMode::AutoColorManaged => {}
@@ -145,6 +178,11 @@ impl Flow {
             previous,
             installed: Vec::new(),
             phase: Phase::Baseline,
+            steps,
+            white_primaries: None,
+            white_start: None,
+            white_now: None,
+            white_done: false,
             baseline: None,
             model: None,
             first: None,
@@ -168,8 +206,8 @@ impl Flow {
             let _ = writeln!(flow.report, "Calibrating {} to {}", flow.display_name, describe(targets));
         }
         let _ = writeln!(flow.report, "Previous default profile: {}", flow.previous.as_deref().unwrap_or("none"));
-        if skip_baseline {
-            let batch = flow.begin_native()?;
+        if steps.skip_baseline {
+            let batch = flow.begin_bare_panel()?;
             Ok((flow, batch))
         } else {
             let batch = Batch {
@@ -193,7 +231,27 @@ impl Flow {
         match self.phase {
             Phase::Baseline => {
                 self.baseline = Some(accuracy::evaluate(TestSpace::Srgb8, readings, None));
-                self.begin_native().map(Some)
+                self.begin_bare_panel().map(Some)
+            }
+            Phase::WhiteStart => {
+                let [r, g, b, white] = readings else { return Err("expected 4 readings".into()) };
+                self.white_primaries = Some([*r, *g, *b]);
+                let start = self.judge_white(*white)?;
+                self.white_start = Some(start);
+                self.phase = Phase::WhiteAdjust;
+                Ok(Some(white_batch()))
+            }
+            Phase::WhiteAdjust => {
+                let &[white] = readings else { return Err("expected 1 reading".into()) };
+                self.judge_white(white)?;
+                if !self.white_done {
+                    return Ok(Some(white_batch()));
+                }
+                self.report_white_adjustment();
+                self.phase = Phase::Native;
+                // The monitor's software may have loaded a profile of its own meanwhile.
+                platform::refresh_gamma_ramp(&self.device)?;
+                Ok(Some(Batch { settle_first: WHITE_SETTLE, ..native_batch(self.passthrough_wait()?) }))
             }
             Phase::Native => {
                 let (&black, rest) = readings.split_first().ok_or("no readings")?;
@@ -311,22 +369,71 @@ impl Flow {
         save_path(&self.final_name).ok()
     }
 
-    fn begin_native(&mut self) -> Result<Batch, String> {
+    /// The state of white while the user adjusts it on the monitor; `None`
+    /// outside that step.
+    pub fn white_balance(&self) -> Option<&WhiteBalance> {
+        self.white_now.as_ref().filter(|_| self.phase == Phase::WhiteAdjust)
+    }
+
+    /// The user is done adjusting white: continue after the next reading.
+    pub fn finish_white_adjustment(&mut self) {
+        self.white_done = true;
+    }
+
+    fn judge_white(&mut self, white: Xyz) -> Result<WhiteBalance, String> {
+        let primaries = self.white_primaries.as_ref().ok_or("calibration state lost")?;
+        let balance = WhiteBalance::new(primaries, white, D65)
+            .ok_or("the white and primary readings make no sense together: is the sensor on the patch?")?;
+        self.white_now = Some(balance);
+        Ok(balance)
+    }
+
+    fn report_white_adjustment(&mut self) {
+        let _ = writeln!(self.report, "\n== White adjusted on the monitor ==");
+        for (label, w) in [("before", self.white_start), ("after", self.white_now)] {
+            if let Some(w) = w {
+                let _ = writeln!(
+                    self.report,
+                    "  {label:<7} xy {}  Δu′v′ {:.4} from D65  {:.0} cd/m²",
+                    fmt_xy(w.white.xy()),
+                    w.delta_uv,
+                    w.white.y
+                );
+            }
+        }
+    }
+
+    /// Install the pass-through profile and start measuring through it: the
+    /// white adjustment if wanted, else the panel's channels.
+    fn begin_bare_panel(&mut self) -> Result<Batch, String> {
         if self.hdr {
             return self.begin_hdr_native();
         }
         let name = self.pass_name.clone();
         let wait = self.install_as_default(&name, &cal::passthrough_profile())?;
-        self.phase = Phase::Native;
-        let mut patches = vec![("black".to_owned(), PatchColor::Untagged8([0, 0, 0]))];
-        for (c, channel) in ["red", "green", "blue"].iter().enumerate() {
-            for &level in &LEVELS {
-                let mut rgb = [0u8; 3];
-                rgb[c] = level;
-                patches.push((format!("{channel} {level}"), PatchColor::Untagged8(rgb)));
-            }
+        if self.steps.adjust_white {
+            self.phase = Phase::WhiteStart;
+            let full = |label: &str, rgb| (label.to_owned(), PatchColor::Untagged8(rgb));
+            return Ok(Batch {
+                title: "Adjust white: measuring the starting point",
+                patches: vec![
+                    full("red", [255, 0, 0]),
+                    full("green", [0, 255, 0]),
+                    full("blue", [0, 0, 255]),
+                    full("white", [255; 3]),
+                ],
+                settle_first: PROFILE_SETTLE,
+                wait_for: Some(wait),
+            });
         }
-        Ok(Batch { title: "Measuring the bare panel", patches, settle_first: PROFILE_SETTLE, wait_for: Some(wait) })
+        self.phase = Phase::Native;
+        Ok(native_batch(wait))
+    }
+
+    /// Wait for the already installed pass-through profile (again).
+    fn passthrough_wait(&self) -> Result<ProfileWait, String> {
+        let red = cal::passthrough_profile().red.xy().ok_or("the pass-through profile has no red primary")?;
+        Ok(ProfileWait { device: self.device.clone(), name: self.pass_name.clone(), red })
     }
 
     fn finish(&mut self, after: &SpaceResult, grays: &[(f64, Xyz)]) {
@@ -507,6 +614,7 @@ impl Flow {
                 self.finish_hdr(&after, &grays, colors);
                 Ok(None)
             }
+            Phase::WhiteStart | Phase::WhiteAdjust => Err("the white adjustment is for SDR only".into()),
             Phase::Done => Ok(None),
         }
     }
@@ -680,6 +788,29 @@ pub fn describe(targets: Targets) -> String {
         WhiteTarget::Native => "the panel's native white",
     };
     format!("{tone}, {white}")
+}
+
+/// White once more, for the live readout.
+fn white_batch() -> Batch {
+    Batch {
+        title: "Adjust white on the monitor",
+        patches: vec![("white".to_owned(), PatchColor::Untagged8([255; 3]))],
+        settle_first: Duration::ZERO,
+        wait_for: None,
+    }
+}
+
+/// Every channel of the bare panel, through the pass-through profile.
+fn native_batch(wait: ProfileWait) -> Batch {
+    let mut patches = vec![("black".to_owned(), PatchColor::Untagged8([0, 0, 0]))];
+    for (c, channel) in ["red", "green", "blue"].iter().enumerate() {
+        for &level in &LEVELS {
+            let mut rgb = [0u8; 3];
+            rgb[c] = level;
+            patches.push((format!("{channel} {level}"), PatchColor::Untagged8(rgb)));
+        }
+    }
+    Batch { title: "Measuring the bare panel", patches, settle_first: PROFILE_SETTLE, wait_for: Some(wait) }
 }
 
 fn srgb_patches() -> Vec<(String, PatchColor)> {

@@ -14,6 +14,7 @@
 //! * [`icc`] — the parts of an ICC display profile Windows uses (primaries, vcgt, MHC2).
 //! * [`icc_write`] — writing a display profile with a Windows MHC2 calibration tag.
 //! * [`mhc2_calibration`] — measurements of the bare panel → primaries, tone curves, MHC2 matrix.
+//! * [`white_balance`] — which of the monitor's own RGB sliders to move to reach a target white.
 //! * [`calibration`] — the sensor-to-XYZ matrix and why it depends on the display.
 
 pub mod adaptation;
@@ -33,4 +34,5 @@ pub mod patch_color;
 pub mod rgb_space;
 pub mod spectrum;
 pub mod temperature;
+pub mod white_balance;
 pub mod xyz;

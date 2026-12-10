@@ -4,16 +4,18 @@
 //! drives them with the patch window and prints the report.
 
 use std::path::Path;
+use std::sync::mpsc::{Receiver, channel};
 
 use anyhow::{Context as _, Result};
 
 use colorprobe::color::mhc2_calibration::Targets;
-use colorprobe::display_calibration::{self, Flow};
+use colorprobe::color::white_balance::WhiteBalance;
+use colorprobe::display_calibration::{self, Flow, Steps};
 use colorprobe::gui::patch_protocol::Command;
 
 use crate::display_test::Runner;
 
-pub fn run(ccss: Option<&Path>, targets: Targets, skip_baseline: bool, only: Option<&str>) -> Result<()> {
+pub fn run(ccss: Option<&Path>, targets: Targets, steps: Steps, only: Option<&str>) -> Result<()> {
     let wanted = only.map(|d| if d.starts_with(r"\\") { d.to_owned() } else { format!(r"\\.\{d}") });
     if let Some(w) = &wanted {
         // SAFETY: set before any other thread of ours reads the environment;
@@ -28,9 +30,25 @@ pub fn run(ccss: Option<&Path>, targets: Targets, skip_baseline: bool, only: Opt
         runner.window.send(&Command::Quit);
         anyhow::bail!("the patch window opened on {} instead of {w}; nothing was changed", display.short_name());
     }
-    let (mut flow, mut batch) = Flow::start(&display, targets, skip_baseline).map_err(anyhow::Error::msg)?;
+    let (mut flow, mut batch) = Flow::start(&display, targets, steps).map_err(anyhow::Error::msg)?;
+    let mut enter: Option<Receiver<()>> = None;
     let result = loop {
-        eprintln!("\n{} ({} patches)", batch.title, batch.patches.len());
+        if let Some(balance) = flow.white_balance() {
+            let pressed = enter.get_or_insert_with(|| {
+                eprintln!(
+                    "\nAdjust white with the monitor's red, green and blue sliders (and set brightness).\n\
+                     Press Enter here when you are done. Don't change the monitor's settings after that.\n"
+                );
+                enter_pressed()
+            });
+            eprintln!("{}", white_line(balance));
+            if pressed.try_recv().is_ok() {
+                eprintln!("Continuing with the calibration.");
+                flow.finish_white_adjustment();
+            }
+        } else {
+            eprintln!("\n{} ({} patches)", batch.title, batch.patches.len());
+        }
         if let Some(wait) = &batch.wait_for {
             let start = std::time::Instant::now();
             while !wait.loaded() {
@@ -49,7 +67,10 @@ pub fn run(ccss: Option<&Path>, targets: Targets, skip_baseline: bool, only: Opt
         }
         std::thread::sleep(batch.settle_first);
         let readings: Result<Vec<_>> =
-            batch.patches.iter().map(|(label, color)| runner.show_and_measure(label, *color)).collect();
+            batch.patches.iter().map(|(label, color)| match flow.white_balance() {
+                Some(_) => runner.show_and_measure_quietly(*color),
+                None => runner.show_and_measure(label, *color),
+            }).collect();
         let next = readings.and_then(|r| flow.advance(&r).map_err(anyhow::Error::msg));
         match next {
             Ok(Some(b)) => batch = b,
@@ -64,4 +85,22 @@ pub fn run(ccss: Option<&Path>, targets: Targets, skip_baseline: bool, only: Opt
     println!("{}", flow.report());
     runner.window.send(&Command::Quit);
     result
+}
+
+/// Signals once the user presses Enter.
+fn enter_pressed() -> Receiver<()> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        // At end of input (no console) nobody can press Enter: don't signal.
+        if std::io::stdin().read_line(&mut String::new()).is_ok_and(|n| n > 0) {
+            let _ = tx.send(());
+        }
+    });
+    rx
+}
+
+/// One line of the live white readout.
+fn white_line(b: &WhiteBalance) -> String {
+    let xy = b.white.xy().map_or("—".into(), |xy| format!("{:.4}, {:.4}", xy.x, xy.y));
+    format!("  white {xy}  off by {:.4}  {:4.0} cd/m²   {}", b.delta_uv, b.white.y, b.summary())
 }

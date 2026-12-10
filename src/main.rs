@@ -16,6 +16,7 @@ use colorprobe::explain::reading;
 use colorprobe::explain::topics;
 use colorprobe::color::mhc2_calibration::{Targets, WhiteTarget};
 use colorprobe::color::rgb_space::TransferFunction;
+use colorprobe::display_calibration::Steps;
 use colorprobe::session::{Session, UnlockPolicy};
 
 #[derive(Parser)]
@@ -159,6 +160,10 @@ enum Command {
         /// Skip the "before" accuracy check.
         #[arg(long)]
         skip_baseline: bool,
+        /// First adjust white with the monitor's own RGB sliders, guided by
+        /// a live readout; press Enter to go on (SDR, D65 only).
+        #[arg(long)]
+        adjust_white: bool,
         /// Only calibrate this display (e.g. DISPLAY1, as `displays` lists
         /// it); the patch window opens there.
         #[arg(long)]
@@ -208,7 +213,7 @@ fn main() -> Result<()> {
                 .map_err(|_| anyhow::anyhow!("--area takes numbers like 0.1,1"))?;
             web_test::run(ccss.as_deref(), &bind, port, &suites, &areas, settle_ms)
         }
-        Command::Calibrate { ccss, white, tone, skip_baseline, display } => {
+        Command::Calibrate { ccss, white, tone, skip_baseline, adjust_white, display } => {
             let white = match white.to_ascii_lowercase().as_str() {
                 "d65" => WhiteTarget::D65,
                 "native" => WhiteTarget::Native,
@@ -218,7 +223,7 @@ fn main() -> Result<()> {
                 "srgb" => TransferFunction::Srgb,
                 g => TransferFunction::Gamma(g.trim_start_matches("gamma").trim().parse().map_err(|_| anyhow::anyhow!("unknown tone '{g}': use srgb or a gamma like 2.2"))?),
             };
-            calibrate::run(ccss.as_deref(), Targets { white, tone }, skip_baseline, display.as_deref())
+            calibrate::run(ccss.as_deref(), Targets { white, tone }, Steps { skip_baseline, adjust_white }, display.as_deref())
         }
         Command::ReloadProfile { display } => reload_profile(&display),
         Command::ClearCurves { display } => clear_curves(&display),

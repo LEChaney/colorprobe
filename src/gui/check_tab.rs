@@ -197,14 +197,16 @@ fn white_adjustment(app: &mut App, ui: &mut Ui) {
         let headline = |ui: &mut Ui, text: String, done: bool| {
             ui.label(RichText::new(text).size(22.0).strong().color(if done { good } else { work }));
         };
-        if let Some(level) = hdr_level {
-            headline(ui, level.summary(built_in), level.on_target());
-        }
-        if !built_in {
-            headline(ui, balance.summary(), balance.close_enough());
-        }
-        if let Some(brightness) = balance.brightness_summary(slider) {
-            headline(ui, brightness, balance.brightness_error().is_none());
+        // In the order of the instructions: what changes the others comes first.
+        let brightness = balance.brightness_summary(slider).map(|text| (text, balance.brightness_error().is_none()));
+        let level = hdr_level.map(|level| (level.summary(built_in), level.on_target()));
+        let lines = if built_in {
+            [brightness, level, None]
+        } else {
+            [level, Some((balance.summary(), balance.close_enough())), brightness]
+        };
+        for (text, done) in lines.into_iter().flatten() {
+            headline(ui, text, done);
         }
         if !built_in {
             channel_bars(&balance, good, work, ui);

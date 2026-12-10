@@ -18,7 +18,7 @@ const CHANNEL_TOLERANCE: f64 = 0.01;
 const LARGE_EXCESS: f64 = 0.06;
 
 /// Brightness within this fraction of the target is close enough.
-const BRIGHTNESS_TOLERANCE: f64 = 0.02;
+const BRIGHTNESS_TOLERANCE: f64 = 0.03;
 
 /// How one reading of white compares with the target.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,13 +134,17 @@ impl HdrLevel {
         (self.0 - 1.0).abs() <= HdrLevel::TOLERANCE
     }
 
-    /// One line of advice. For a built-in screen it names no direction: on
-    /// the laptop this was tested with, the slider works backwards.
+    /// One line of advice. On a built-in screen, Windows' HDR content
+    /// brightness slider works backwards from its name (measured on a Windows
+    /// 11 laptop): further left makes HDR brighter.
     pub fn summary(self, built_in: bool) -> String {
         let percent = format!("HDR shows {:.0}% of the light it is asked for", self.0 * 100.0);
         match (self.on_target(), built_in) {
             (true, _) => format!("HDR level is right ({percent})"),
-            (false, true) => format!("move HDR content brightness towards 100% ({percent})"),
+            (false, true) if self.0 < 1.0 => {
+                format!("HDR is too dim: move the HDR content brightness slider left ({percent})")
+            }
+            (false, true) => format!("HDR is too bright: move the HDR content brightness slider right ({percent})"),
             (false, false) if self.0 < 1.0 => {
                 format!("raise the monitor's brightness, unless it is at maximum ({percent})")
             }
@@ -196,7 +200,9 @@ mod tests {
         assert!(HdrLevel(0.98).on_target());
         assert!(HdrLevel(0.6).summary(false).starts_with("raise the monitor's brightness"));
         assert!(HdrLevel(1.2).summary(false).starts_with("lower the monitor's brightness"));
-        assert!(HdrLevel(1.2).summary(true).starts_with("move HDR content brightness"));
+        // Backwards on purpose: see `summary`.
+        assert!(HdrLevel(0.68).summary(true).contains("slider left"));
+        assert!(HdrLevel(1.63).summary(true).contains("slider right"));
     }
 
     #[test]

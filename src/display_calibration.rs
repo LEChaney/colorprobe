@@ -422,9 +422,10 @@ impl Flow {
     pub fn adjustment_steps(&self) -> &'static [&'static str] {
         match (self.hdr, self.built_in) {
             (true, true) => &[
-                "The usual laptop brightness slider, until white has the brightness you want for ordinary apps.",
-                "HDR content brightness, in Settings → System → Display → HDR, until HDR shows 100%, or as close as \
-                 it gets. Go by the number here: the slider may work backwards.",
+                "The usual laptop brightness slider, until white has the brightness you want for ordinary apps. It \
+                 changes HDR too, so set it first.",
+                "The HDR content brightness slider, in Settings → System → Display → HDR, until the level below \
+                 reads 100%. It works backwards from its name: further left makes HDR brighter.",
                 "Check white's brightness once more. The profile corrects white's color.",
             ],
             (true, false) => &[

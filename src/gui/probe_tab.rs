@@ -12,6 +12,7 @@ use crate::session::UnlockPolicy;
 use super::app::{App, DeviceState};
 use super::diagram::{self, DiagramContent, Marker};
 use super::patch::{PRESETS_8BIT, PRESETS_WIDE};
+use super::patch_protocol::SwapColor;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     egui::Panel::left("probe_controls")
@@ -106,7 +107,7 @@ fn patch_controls(app: &mut App, ui: &mut Ui) {
         }
         color => wide_controls(color, ui),
     }
-    if app.patch.scrgb_supported == Some(false) && !app.patch.color.is_untagged() {
+    if app.patch.scrgb_supported == Some(false) && !app.patch.is_converting() && !app.patch.color.is_untagged() {
         ui.colored_label(
             Color32::from_rgb(220, 140, 0),
             "This GPU/driver can't present scRGB, so wide colors are clipped to sRGB.",
@@ -125,12 +126,61 @@ fn patch_controls(app: &mut App, ui: &mut Ui) {
 
     ui.add_space(4.0);
     match &app.patch.display {
-        Some(d) => display_mode_note(ui, Source::PatchWindow, d, app.patch.color),
+        Some(d) => display_mode_note(ui, Source::PatchWindow, d, app.patch.color, app.patch.is_converting()),
         None => {
             ui.small("Waiting for the patch window to report its display…");
         }
     }
     acm_toggle(app, ui);
+    conversion_option(app, ui);
+    if let (true, SwapColor::Srgb8([r, g, b])) = (app.patch.is_converting(), app.patch.swap_color()) {
+        ui.small(format!("Sent to the display: {r}, {g}, {b}"));
+    }
+}
+
+/// Choose between raw and profile-converted patches. Only shown where it makes
+/// a difference: on a display whose colors Windows doesn't manage.
+pub fn conversion_option(app: &mut App, ui: &mut Ui) {
+    if !app.patch.display_is_unmanaged() {
+        return;
+    }
+    let usable = app.patch.profile.as_ref().is_some_and(|p| p.shaper.is_ok());
+    ui.add_enabled(
+        app.check.is_none() && usable,
+        egui::Checkbox::new(&mut app.convert_with_profile, "Convert patches with the display's profile"),
+    )
+    .on_hover_text(
+        "On: patches behave as in a color-managed app. Each color is converted with the profile \
+         first, so P3 and Adobe RGB colors can reach the panel's limits. Off: values go to the \
+         display as they are, as from an app without color management.",
+    );
+    const PROBLEM: Color32 = Color32::from_rgb(220, 140, 0);
+    match &app.patch.profile {
+        None => {
+            ui.small("This display has no color profile to convert with.");
+        }
+        Some(p) => match &p.shaper {
+            Err(e) => {
+                ui.colored_label(PROBLEM, format!("Can't convert with {}: {e}.", p.name));
+            }
+            Ok(shaper) => {
+                ui.small(format!("Profile: {}", p.name));
+                if !shaper.white_is_neutral() {
+                    ui.colored_label(
+                        PROBLEM,
+                        "This profile gives color-managed apps a tinted white. SDR profiles from older \
+                         colorprobe versions do that with ACM off: calibrate again to fix it.",
+                    );
+                }
+                if p.has_table {
+                    ui.small(
+                        "The profile also has a detailed table, which some apps use instead. This uses its \
+                         simpler matrix and curves.",
+                    );
+                }
+            }
+        },
+    }
 }
 
 /// Switch Windows Auto Color Management for the patch window's display.
@@ -204,7 +254,7 @@ fn wide_controls(color: &mut PatchColor, ui: &mut Ui) {
                 }
             });
             ui.small(format!(
-                "Encoded {} values (0–1), converted to scRGB for Windows: {}.",
+                "Encoded {} values (0–1), which is {} in scRGB.",
                 space.name(),
                 format_scrgb(PatchColor::Encoded { space: *space, rgb: *rgb }.to_scrgb())
             ));
@@ -260,7 +310,7 @@ fn external_controls(app: &mut App, ui: &mut Ui) {
         }
         if let Some(d) = app.measured_display().cloned() {
             let request = app.current_request().unwrap_or_default();
-            display_mode_note(ui, Source::OtherApp, &d, request);
+            display_mode_note(ui, Source::OtherApp, &d, request, false);
         }
     }
 }
@@ -312,7 +362,7 @@ enum Source {
 }
 
 /// One line saying how Windows treats the display, with the details on hover.
-fn display_mode_note(ui: &mut Ui, source: Source, d: &DisplayInfo, color: PatchColor) {
+fn display_mode_note(ui: &mut Ui, source: Source, d: &DisplayInfo, color: PatchColor, converted: bool) {
     let prefix = match source {
         Source::PatchWindow => "The patch is on",
         Source::OtherApp => "That display is",
@@ -329,6 +379,7 @@ fn display_mode_note(ui: &mut Ui, source: Source, d: &DisplayInfo, color: PatchC
         ui.small(format!("SDR white is set to {n:.0} cd/m²; scRGB values are scaled by {:.2}.", d.scrgb_scale()));
     }
     let consequence = match (d.mode.manages_untagged(), color.is_untagged()) {
+        _ if converted => "Windows doesn't convert colors here, so the patch window does, as a color-managed app would.",
         (true, true) => "8-bit values here are treated as sRGB and converted for the panel, so you'll measure sRGB colors, not the panel's own primaries.",
         (false, true) => "8-bit values drive the panel directly, so you'll measure the panel's own primaries.",
         (true, false) if source == Source::OtherApp => {
@@ -432,7 +483,7 @@ fn results(app: &mut App, ui: &mut Ui) {
         if let Some(r) = last.requested {
             let [cr, cg, cb] = r.preview_srgb8();
             ui.label(RichText::new("■").size(28.0).color(Color32::from_rgb(cr, cg, cb)));
-            ui.label(r.label());
+            ui.label(request_label(r, last.converted));
         }
     });
     ui.small(format!(
@@ -457,6 +508,12 @@ fn results(app: &mut App, ui: &mut Ui) {
 
     ui.separator();
     ui.collapsing("History", |ui| history_table(app, ui));
+}
+
+/// The request, and whether it was converted with the display's profile.
+fn request_label(request: PatchColor, converted: bool) -> String {
+    let how = if converted { ", converted with the profile" } else { "" };
+    format!("{}{how}", request.label())
 }
 
 fn diagram_with_history(app: &App, ui: &mut Ui) {
@@ -505,7 +562,7 @@ fn history_table(app: &App, ui: &mut Ui) {
         ui.end_row();
         for (i, p) in app.probes.iter().enumerate().rev() {
             ui.label(format!("{}", i + 1));
-            ui.label(p.requested.map(|r| r.label()).unwrap_or_else(|| "—".into()));
+            ui.label(p.requested.map(|r| request_label(r, p.converted)).unwrap_or_else(|| "—".into()));
             ui.label(format!("{:.2}", p.measurement.xyz.y));
             match p.measurement.xyz.xy() {
                 Some(xy) => {

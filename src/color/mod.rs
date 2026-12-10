@@ -12,6 +12,7 @@
 //! * [`ccss`] — reading display spectral sample files.
 //! * [`ccss_match`] — which correction file's spectra behave like this display.
 //! * [`icc`] — the parts of an ICC display profile Windows uses (primaries, vcgt, MHC2).
+//! * [`matrix_shaper`] — converting colors with a display's profile, as color-managed apps do.
 //! * [`icc_write`] — writing a display profile with a Windows MHC2 calibration tag.
 //! * [`mhc2_calibration`] — measurements of the bare panel → primaries, tone curves, MHC2 matrix.
 //! * [`white_balance`] — which of the monitor's own RGB sliders to move to reach a target white.
@@ -27,6 +28,7 @@ pub mod icc;
 pub mod icc_write;
 pub mod locus;
 pub mod matrix;
+pub mod matrix_shaper;
 pub mod mhc2_calibration;
 pub mod mhc2_hdr;
 pub mod observer;

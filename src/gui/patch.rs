@@ -8,14 +8,19 @@
 //!   reads them as sRGB.
 //! * Everything else goes out as scRGB. In HDR mode scRGB 1.0 means 80 cd/m²,
 //!   so values are scaled by SDR white / 80 to keep 1.0 = SDR white.
+//! * With [`Patch::convert`] on, and a display whose colors Windows doesn't
+//!   manage, every request is converted with the display's profile and goes
+//!   out as 8-bit values, as from a color-managed app.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command as Process, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use crate::color::icc::IccProfile;
+use crate::color::matrix_shaper::MatrixShaper;
 use crate::color::patch_color::{PatchColor, StandardSpace};
-use crate::platform::{self, DisplayInfo};
+use crate::platform::{self, ColorMode, DisplayInfo};
 
 use super::patch_protocol::{Command, Report, SwapColor};
 
@@ -124,6 +129,25 @@ impl Drop for PatchProcess {
     }
 }
 
+/// A display's default profile, as color-managed apps use it.
+pub struct AppProfile {
+    pub name: String,
+    /// What to convert with, or why that isn't possible.
+    pub shaper: Result<MatrixShaper, String>,
+    /// The profile also has a detailed table. Some apps use that instead of
+    /// the simpler matrix and curves used here.
+    pub has_table: bool,
+}
+
+impl AppProfile {
+    fn load(name: String) -> AppProfile {
+        let loaded = IccProfile::load(&platform::color_directory().join(&name)).map_err(|e| e.to_string());
+        let has_table = loaded.as_ref().is_ok_and(|p| p.tags.iter().any(|t| t.starts_with("A2B") || t.starts_with("B2A")));
+        let shaper = loaded.and_then(|p| p.shaper.ok_or_else(|| "it has no usable primaries and tone curves".to_owned()));
+        AppProfile { name, shaper, has_table }
+    }
+}
+
 /// State of the patch window.
 #[derive(Default)]
 pub struct Patch {
@@ -139,6 +163,11 @@ pub struct Patch {
     /// How Windows treats that monitor.
     pub display: Option<DisplayInfo>,
     display_checked: Option<Instant>,
+    /// Convert colors with the display's profile where Windows doesn't.
+    pub convert: bool,
+    /// The display's default profile. Only read where Windows doesn't manage
+    /// colors; `None` if there is none.
+    pub profile: Option<AppProfile>,
     /// Whether the GPU can present scRGB; `None` until the window reports.
     pub scrgb_supported: Option<bool>,
     pub fullscreen: bool,
@@ -149,7 +178,28 @@ pub struct Patch {
 impl Patch {
     /// The exact value for the swapchain, given the display's mode.
     pub fn swap_color(&self) -> SwapColor {
-        swap_color_for(self.color, self.display.as_ref())
+        match self.converter() {
+            Some(shaper) => SwapColor::Srgb8(shaper.convert(self.color)),
+            None => swap_color_for(self.color, self.display.as_ref()),
+        }
+    }
+
+    /// Is the patch on a display whose colors Windows leaves alone?
+    pub fn display_is_unmanaged(&self) -> bool {
+        self.display.as_ref().is_some_and(|d| d.mode == ColorMode::Sdr)
+    }
+
+    /// What colors are being converted with right now, if they are.
+    fn converter(&self) -> Option<&MatrixShaper> {
+        if !self.convert || !self.display_is_unmanaged() {
+            return None;
+        }
+        self.profile.as_ref()?.shaper.as_ref().ok()
+    }
+
+    /// Are colors being converted with the display's profile right now?
+    pub fn is_converting(&self) -> bool {
+        self.converter().is_some()
     }
 
     /// Switch between the 8-bit and the scRGB path, keeping the color roughly the same.
@@ -207,6 +257,7 @@ impl Patch {
         self.sent = None;
         self.monitor = None;
         self.display = None;
+        self.profile = None;
         self.fullscreen = false;
     }
 
@@ -237,11 +288,22 @@ impl Patch {
         if let (true, Some(name)) = (due, &self.monitor) {
             self.display = platform::display_named(name);
             self.display_checked = Some(Instant::now());
+            self.refresh_profile();
+        }
+    }
+
+    /// Load the display's default profile if it isn't the one already loaded.
+    fn refresh_profile(&mut self) {
+        let device = self.display.as_ref().filter(|d| d.mode == ColorMode::Sdr).map(|d| &d.device_name);
+        let name = device.and_then(|d| platform::profile_setup(d)).and_then(|s| s.default_profile);
+        if name.as_ref() != self.profile.as_ref().map(|p| &p.name) {
+            self.profile = name.map(AppProfile::load);
         }
     }
 
     fn send_changes(&mut self) {
-        let wanted = (self.swap_color(), format!("colorprobe patch — {}", self.color.label()));
+        let how = if self.is_converting() { ", converted with the display's profile" } else { "" };
+        let wanted = (self.swap_color(), format!("colorprobe patch — {}{how}", self.color.label()));
         if self.sent.as_ref() == Some(&wanted) {
             return;
         }

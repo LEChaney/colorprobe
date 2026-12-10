@@ -560,6 +560,7 @@ mod tests {
             vcgt: None,
             mhc2: None,
             table_corners: Some([xy(0.6878, 0.3094), xy(0.2239, 0.7047), xy(0.1554, 0.0543)]),
+            shaper: None,
             tags: Vec::new(),
         };
         let path = PathBuf::from("display.icm");

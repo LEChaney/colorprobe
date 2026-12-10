@@ -23,7 +23,7 @@ use crate::device::measure::MeasureSettings;
 use crate::color::gamut::Triangle;
 use crate::explain::accuracy::{self, SpaceResult, TestSpace};
 use crate::explain::display_check::DisplayCheck;
-use crate::explain::reading::{self, Insight};
+use crate::explain::reading::{self, ColorHandling, Insight};
 use crate::explain::tone_curve::{self, ToneCurve};
 use crate::platform::{self, ColorMode, DisplayInfo};
 use crate::session::{Measurement, UnlockPolicy};
@@ -57,6 +57,8 @@ pub enum Tab {
 pub struct Probe {
     pub requested: Option<PatchColor>,
     /// The display the reading was taken on, if known.
+    /// The patch was converted with the display's profile.
+    pub converted: bool,
     pub display: Option<String>,
     pub measurement: Measurement,
     pub calibration: String,
@@ -136,6 +138,10 @@ pub struct App {
     pub tab: Tab,
 
     pub patch: Patch,
+    /// User option: where Windows doesn't manage colors, convert patches with
+    /// the display's profile, like a color-managed app. Applies to the Probe
+    /// page and the accuracy test; other checks need the raw values.
+    pub convert_with_profile: bool,
     /// When the patch window is off, the color another app is showing
     /// (so the probe can compare against it). `None` = unknown.
     pub external_color: Option<KnownColor>,
@@ -166,6 +172,8 @@ pub struct App {
     pub last_accuracy: Vec<SpaceResult>,
     /// The display's color mode during the last accuracy test.
     pub last_accuracy_mode: Option<ColorMode>,
+    /// `last_accuracy` was measured with patches converted with the display's profile.
+    pub last_accuracy_converted: bool,
     /// Measured together with `last_accuracy`.
     pub last_tone: Option<ToneCurve>,
     /// The gamut to draw with `last_accuracy`, and its label.
@@ -242,6 +250,7 @@ impl App {
             error: None,
             tab: Tab::Probe,
             patch,
+            convert_with_profile: false,
             external_color: None,
             sensor_display: None,
             displays: platform::displays(),
@@ -260,6 +269,7 @@ impl App {
             accuracy_selected: [true; 4],
             last_accuracy: Vec::new(),
             last_accuracy_mode: None,
+            last_accuracy_converted: false,
             last_tone: None,
             last_accuracy_gamut: None,
             accuracy_from_calibration: false,
@@ -441,6 +451,8 @@ Cancelled: the previous profile is the default again.", flow.report()));
                     self.last_accuracy = vec![after];
                     self.last_tone = flow.tone_after().cloned();
                     self.last_accuracy_mode = mode;
+                    // Without ACM the calibration converts its own patches.
+                    self.last_accuracy_converted = mode == Some(ColorMode::Sdr);
                     self.accuracy_view = 0;
                     self.accuracy_from_calibration = true;
                     self.show_accuracy = true;
@@ -585,8 +597,12 @@ Cancelled: the previous profile is the default again.", flow.report()));
         Some((Triangle { red: d.red, green: d.green, blue: d.blue }, "this display (as reported)"))
     }
 
-    /// The last sRGB accuracy result, if the last test included sRGB.
+    /// The last sRGB accuracy result, if the last test included sRGB as plain
+    /// 8-bit values (not converted with the display's profile).
     pub fn last_srgb(&self) -> Option<&SpaceResult> {
+        if self.last_accuracy_converted {
+            return None;
+        }
         self.last_accuracy.iter().find(|r| r.space == TestSpace::Srgb8)
     }
 
@@ -791,15 +807,18 @@ Cancelled: the previous profile is the default again.", flow.report()));
         self.pending = None;
         match purpose {
             Purpose::Probe { requested } => {
+                let converted = self.patch.open && self.patch.is_converting();
+                let handling = if converted { Some(ColorHandling::App) } else { self.measured_mode().map(ColorHandling::from) };
                 let insights = reading::explain(
                     &self.explain,
                     measurement.xyz,
                     requested,
                     self.white_reference,
-                    self.measured_mode(),
+                    handling,
                 );
                 self.probes.push(Probe {
                     requested,
+                    converted,
                     display: self.measured_display().map(DisplayInfo::short_name),
                     measurement,
                     calibration: self.calibration_label(),
@@ -861,6 +880,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
                 .map(|(space, results)| accuracy::evaluate(*space, results, native.as_ref()))
                 .collect();
             self.last_accuracy_mode = run.mode;
+            self.last_accuracy_converted = self.patch.is_converting();
             self.last_accuracy_gamut = gamut_to_show;
             self.accuracy_from_calibration = false;
             self.accuracy_view = 0;
@@ -1092,6 +1112,8 @@ impl eframe::App for App {
         self.handle_events();
         let ctx = ui.ctx().clone();
         self.tick(&ctx);
+        let runs_converted = self.check.as_ref().is_none_or(|run| matches!(run.kind, RunKind::Accuracy(_)));
+        self.patch.convert = self.convert_with_profile && runs_converted;
         self.patch.update(&ctx);
         if self.displays_checked.elapsed() > Duration::from_secs(3) {
             self.displays = platform::displays();

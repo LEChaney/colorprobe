@@ -195,6 +195,12 @@ drives wgpu directly. It only ever clears its swapchain to one color: an
 tagged `DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709` (scRGB) for everything else.
 The display's mode comes from `DisplayConfigGetDeviceInfo`.
 
+In plain SDR, where Windows converts nothing, the app can do what a
+color-managed app does: **Convert patches with the display's profile** (Probe
+page and accuracy test) runs every requested color through the default
+profile's matrix and tone curves and sends the resulting 8-bit values. Left
+off, the patch window behaves like an app without color management.
+
 A measurement goes like this:
 
 1. The instrument counts edges from three light-to-frequency sensors behind

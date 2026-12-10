@@ -43,7 +43,7 @@ pub enum Colorants {
 }
 
 /// The ICC profile connection space white, exactly as the header states it.
-const PCS_WHITE: Xyz = Xyz { x: 0.9642, y: 1.0, z: 0.8249 };
+pub(crate) const PCS_WHITE: Xyz = Xyz { x: 0.9642, y: 1.0, z: 0.8249 };
 
 /// Everything a calibrated display profile contains.
 #[derive(Debug, Clone, PartialEq)]

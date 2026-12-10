@@ -317,7 +317,7 @@ fn sources_section(app: &mut App, ui: &mut Ui) {
     };
     insight_list(ui, &color_source::summarize(&sources, actual.as_ref(), &hypotheses));
     if actual.is_none() || app.last_srgb().is_none() {
-        ui.small("Run the native gamut check and the sRGB accuracy test to see which description Windows used.");
+        ui.small("Run the native gamut check and the sRGB accuracy test (without converting patches) to see which description Windows used.");
     }
 
     ui.add_space(6.0);
@@ -326,7 +326,7 @@ fn sources_section(app: &mut App, ui: &mut Ui) {
         "Measures the sRGB test again with this display's profile associations removed, so \
          Windows falls back to the EDID, then puts them back exactly as they were (also if \
          cancelled or the app closes). The profile files are not touched. Needs a finished \
-         sRGB accuracy test to compare with.",
+         sRGB accuracy test, without converting patches, to compare with.",
     );
     let has_profile = sources.setup.as_ref().is_some_and(|s| s.default_profile.is_some() || !s.profiles.is_empty());
     let enabled = can_start(app) && app.last_srgb().is_some() && has_profile;
@@ -586,6 +586,7 @@ fn accuracy_section(app: &mut App, ui: &mut Ui) {
             ui.add_enabled(app.check.is_none(), egui::Checkbox::new(&mut app.accuracy_selected[i], space.short_name()));
         }
     });
+    super::probe_tab::conversion_option(app, ui);
     let n = app.accuracy_selected.iter().filter(|s| **s).count();
     ui.horizontal(|ui| {
         if ui
@@ -618,7 +619,8 @@ fn accuracy_section(app: &mut App, ui: &mut Ui) {
         }
     }
     if let Some(mode) = app.last_accuracy_mode {
-        ui.small(format!("Measured with: {}. Calibration: {}.", mode.label(), app.calibration_label()));
+        let how = if app.last_accuracy_converted { ", patches converted with the display's profile" } else { "" };
+        ui.small(format!("Measured with: {}{how}. Calibration: {}.", mode.label(), app.calibration_label()));
     }
     overview_table(app, ui);
     ui.add_space(6.0);

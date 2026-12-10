@@ -73,18 +73,35 @@ pub fn describe_luminance(nits: f64) -> String {
     format!("{nits:.2} cd/m² (nits) — {context}.")
 }
 
+/// Who converts colors for the display, if anyone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorHandling {
+    /// Nobody: values drive the panel directly.
+    Unmanaged,
+    /// Windows does (Auto Color Management or HDR).
+    Windows,
+    /// The app showing the color does, with the display's profile.
+    App,
+}
+
+impl From<ColorMode> for ColorHandling {
+    fn from(mode: ColorMode) -> ColorHandling {
+        if mode.manages_untagged() { ColorHandling::Windows } else { ColorHandling::Unmanaged }
+    }
+}
+
 /// Explain a single measurement.
 ///
 /// * `requested` — what the display was asked to show, if known.
 /// * `white` — a previously measured display white, used for relative
 ///   brightness (e.g. to check the gamma of a gray).
-/// * `mode` — how the OS color-manages the display, if known.
+/// * `handling` — who converts colors for this display, if known.
 pub fn explain(
     ctx: &Context,
     xyz: Xyz,
     requested: Option<PatchColor>,
     white: Option<Xyz>,
-    mode: Option<ColorMode>,
+    handling: Option<ColorHandling>,
 ) -> Vec<Insight> {
     let mut out = Vec::new();
     out.push(Insight::new("Brightness", describe_luminance(xyz.y), Tone::Info));
@@ -121,7 +138,7 @@ pub fn explain(
     out.push(describe_gamut_membership(xy));
 
     if let Some(req) = requested {
-        out.extend(compare_with_request(xyz, xy, req, white, mode));
+        out.extend(compare_with_request(xyz, xy, req, white, handling));
     }
     out
 }
@@ -203,7 +220,7 @@ fn describe_gamut_membership(xy: Xy) -> Insight {
 const MATCH_DISTANCE: f64 = 0.006;
 
 /// Compare the measurement with what was requested.
-fn compare_with_request(xyz: Xyz, xy: Xy, req: PatchColor, white: Option<Xyz>, mode: Option<ColorMode>) -> Vec<Insight> {
+fn compare_with_request(xyz: Xyz, xy: Xy, req: PatchColor, white: Option<Xyz>, handling: Option<ColorHandling>) -> Vec<Insight> {
     let mut out = Vec::new();
     let space = req.space_name();
 
@@ -259,7 +276,7 @@ fn compare_with_request(xyz: Xyz, xy: Xy, req: PatchColor, white: Option<Xyz>, m
             Tone::Warning,
         )
     } else {
-        verdict(req, mode, du_v, sat_ratio)
+        verdict(req, handling, du_v, sat_ratio)
     };
     out.push(Insight::new(
         "Versus requested color",
@@ -277,10 +294,13 @@ fn compare_with_request(xyz: Xyz, xy: Xy, req: PatchColor, white: Option<Xyz>, m
 }
 
 /// The plain-language conclusion of a color comparison. Depends on which
-/// path the color took and on what the OS does to that path.
-fn verdict(req: PatchColor, mode: Option<ColorMode>, du_v: f64, sat_ratio: f64) -> (&'static str, Tone) {
+/// path the color took and on who converts colors on that path.
+fn verdict(req: PatchColor, handling: Option<ColorHandling>, du_v: f64, sat_ratio: f64) -> (&'static str, Tone) {
+    if handling == Some(ColorHandling::App) {
+        return verdict_on_profile(du_v, sat_ratio);
+    }
     let untagged = req.is_untagged();
-    let managed = mode.map(ColorMode::manages_untagged);
+    let managed = handling.map(|h| h == ColorHandling::Windows);
     if du_v < MATCH_DISTANCE {
         let text = match (untagged, managed) {
             (true, Some(true)) => {
@@ -334,9 +354,54 @@ fn verdict(req: PatchColor, mode: Option<ColorMode>, du_v: f64, sat_ratio: f64) 
     ("Similar saturation to the request, but a different hue.", Tone::Warning)
 }
 
+/// The conclusion when the color was converted with the display's profile: it
+/// tests how well that profile describes the display.
+fn verdict_on_profile(du_v: f64, sat_ratio: f64) -> (&'static str, Tone) {
+    if du_v < MATCH_DISTANCE {
+        (
+            "Matches. The patch was converted with the display's profile, as a color-managed app \
+             does, and the profile describes this panel well here.",
+            Tone::Good,
+        )
+    } else if sat_ratio > 1.08 {
+        (
+            "More saturated than requested, although the patch was converted with the display's \
+             profile. The panel's primaries are probably wider than the profile says.",
+            Tone::Warning,
+        )
+    } else if sat_ratio < 0.92 {
+        (
+            "Less saturated than requested. Either this color lies outside what the display can \
+             show and was cut off at its limit, or the panel's primaries are narrower than its \
+             profile says.",
+            Tone::Warning,
+        )
+    } else {
+        (
+            "Similar saturation to the request, but a different hue. The display's profile, which \
+             the patch was converted with, may not describe this panel accurately.",
+            Tone::Warning,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_converted_patch_judges_the_profile() {
+        let ctx = Context::new();
+        let request = Some(PatchColor::Untagged8([255, 0, 0]));
+        let versus = |xy: Xy| {
+            let insights = explain(&ctx, xy.to_xyz(50.0), request, None, Some(ColorHandling::App));
+            insights.into_iter().find(|i| i.heading == "Versus requested color").unwrap()
+        };
+        let good = versus(Xy::new(0.64, 0.33));
+        assert!(good.tone == Tone::Good && good.text.contains("converted with the display's profile"));
+        let wide = versus(Xy::new(0.68, 0.32));
+        assert!(wide.tone == Tone::Warning && wide.text.contains("wider than the profile says"), "{}", wide.text);
+    }
 
     #[test]
     fn white_gets_cct_not_wavelength() {
@@ -350,7 +415,7 @@ mod tests {
     fn wide_gamut_red_is_flagged_as_oversaturated() {
         let ctx = Context::new();
         let p3_red = RgbSpace::display_p3().red.to_xyz(50.0);
-        let insights = explain(&ctx, p3_red, Some(PatchColor::Untagged8([255, 0, 0])), None, Some(ColorMode::Sdr));
+        let insights = explain(&ctx, p3_red, Some(PatchColor::Untagged8([255, 0, 0])), None, Some(ColorHandling::Unmanaged));
         let versus = insights.iter().find(|i| i.heading == "Versus requested color").unwrap();
         assert_eq!(versus.tone, Tone::Warning);
         assert!(versus.text.contains("More saturated"), "{}", versus.text);
@@ -359,7 +424,7 @@ mod tests {
     #[test]
     fn exact_srgb_red_matches() {
         let ctx = Context::new();
-        let insights = explain(&ctx, Xy::new(0.64, 0.33).to_xyz(50.0), Some(PatchColor::Untagged8([255, 0, 0])), None, Some(ColorMode::AutoColorManaged));
+        let insights = explain(&ctx, Xy::new(0.64, 0.33).to_xyz(50.0), Some(PatchColor::Untagged8([255, 0, 0])), None, Some(ColorHandling::Windows));
         let versus = insights.iter().find(|i| i.heading == "Versus requested color").unwrap();
         assert_eq!(versus.tone, Tone::Good);
         assert!(versus.text.contains("Windows color management"), "{}", versus.text);
@@ -373,7 +438,7 @@ mod tests {
             space: crate::color::patch_color::StandardSpace::Rec2020,
             rgb: [1.0, 0.0, 0.0],
         };
-        let insights = explain(&ctx, p3_red, Some(req), None, Some(ColorMode::AutoColorManaged));
+        let insights = explain(&ctx, p3_red, Some(req), None, Some(ColorHandling::Windows));
         let versus = insights.iter().find(|i| i.heading == "Versus requested color").unwrap();
         assert!(versus.text.contains("clipped"), "{}", versus.text);
     }
@@ -386,7 +451,7 @@ mod tests {
             rgb: [1.0, 0.0, 0.0],
         };
         let versus = |xy: Xy| {
-            let insights = explain(&ctx, xy.to_xyz(50.0), Some(req), None, Some(ColorMode::AutoColorManaged));
+            let insights = explain(&ctx, xy.to_xyz(50.0), Some(req), None, Some(ColorHandling::Windows));
             insights.into_iter().find(|i| i.heading == "Versus requested color").unwrap().text
         };
         assert!(versus(Xy::new(0.64, 0.33)).contains("cut down to sRGB"));

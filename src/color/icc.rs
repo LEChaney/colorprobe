@@ -14,6 +14,7 @@
 //! hardware applies after composition, plus the display's luminance range.
 
 use super::matrix::Mat3;
+use super::matrix_shaper::MatrixShaper;
 use super::temperature::D50;
 use super::xyz::{Xy, Xyz};
 
@@ -41,6 +42,8 @@ pub struct IccProfile {
     /// LUT profiles (DisplayCAL's XYZLUT) describe the display with this
     /// table; Windows reads these numbers as the display's primaries.
     pub table_corners: Option<[Xy; 3]>,
+    /// What color-managed apps convert with: the colorants and tone curves.
+    pub shaper: Option<MatrixShaper>,
     /// All tag signatures, for the curious.
     pub tags: Vec<String>,
 }
@@ -125,6 +128,14 @@ impl IccProfile {
             _ => wtpt.map(|w| Xyz::from_array(undo.apply(w.to_array()))).and_then(Xyz::xy),
         };
 
+        let colorant = |name: &str| tag(name).and_then(xyz_tag);
+        let shaper = (|| {
+            MatrixShaper::new(
+                [colorant("rXYZ")?, colorant("gXYZ")?, colorant("bXYZ")?],
+                [tag("rTRC")?, tag("gTRC")?, tag("bTRC")?],
+            )
+        })();
+
         Ok(IccProfile {
             description: tag("desc").and_then(text_tag),
             red: r.and_then(Xyz::xy),
@@ -136,6 +147,7 @@ impl IccProfile {
             vcgt: tag("vcgt").and_then(vcgt_tag),
             mhc2: tag("MHC2").and_then(mhc2_tag),
             table_corners: tag("A2B0").and_then(|t| lut_corners(t, pcs_is_lab)),
+            shaper,
             tags: tags.into_iter().map(|(s, _)| s).collect(),
         })
     }

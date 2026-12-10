@@ -51,6 +51,33 @@ impl StandardSpace {
     }
 }
 
+/// The color another app is believed to show, as the user typed it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KnownColor {
+    pub space: StandardSpace,
+    /// Encoded values, 0–1.
+    pub rgb: [f64; 3],
+    /// Type the values as 0–255 rather than 0–1.
+    pub as_8bit: bool,
+}
+
+impl Default for KnownColor {
+    fn default() -> Self {
+        KnownColor { space: StandardSpace::Srgb, rgb: [1.0, 0.0, 0.0], as_8bit: true }
+    }
+}
+
+impl KnownColor {
+    /// What to compare a reading with. sRGB counts as plain 8-bit values,
+    /// which is what nearly every app sends.
+    pub fn request(&self) -> PatchColor {
+        match self.space {
+            StandardSpace::Srgb => PatchColor::Untagged8(self.rgb.map(|v| (v * 255.0).round() as u8)),
+            space => PatchColor::Encoded { space, rgb: self.rgb },
+        }
+    }
+}
+
 /// The color the patch window shows (or another app is believed to show).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PatchColor {
@@ -112,6 +139,18 @@ impl PatchColor {
                 RgbSpace::srgb().xyz_to_rgb().apply(xyz.to_array())
             }
         }
+    }
+
+    /// The chromaticity left after cutting a color outside sRGB down to sRGB,
+    /// channel by channel. `None` if the color fits inside sRGB, or is black.
+    pub fn clipped_to_srgb_xy(&self) -> Option<Xy> {
+        const ROUNDING: f64 = 1e-3;
+        let rgb = self.to_scrgb();
+        if rgb.iter().all(|v| (-ROUNDING..=1.0 + ROUNDING).contains(v)) {
+            return None;
+        }
+        let clipped = rgb.map(|v| v.clamp(0.0, 1.0));
+        Xyz::from_array(RgbSpace::srgb().rgb_to_xyz().apply(clipped)).xy()
     }
 
     /// Is the request a neutral gray (including white and black)?

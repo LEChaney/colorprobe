@@ -3,7 +3,7 @@
 
 use egui::{Color32, RichText, Ui};
 
-use crate::color::patch_color::{PatchColor, StandardSpace};
+use crate::color::patch_color::{KnownColor, PatchColor, StandardSpace};
 use crate::color::temperature;
 use crate::platform::{ColorMode, DisplayInfo};
 use crate::explain::reading::{Insight, Tone};
@@ -125,7 +125,7 @@ fn patch_controls(app: &mut App, ui: &mut Ui) {
 
     ui.add_space(4.0);
     match &app.patch.display {
-        Some(d) => display_mode_note(ui, "The patch is on", d, app.patch.color),
+        Some(d) => display_mode_note(ui, Source::PatchWindow, d, app.patch.color),
         None => {
             ui.small("Waiting for the patch window to report its display…");
         }
@@ -231,18 +231,12 @@ fn format_scrgb([r, g, b]: [f64; 3]) -> String {
 /// Pointing the sensor at another app.
 fn external_controls(app: &mut App, ui: &mut Ui) {
     ui.label("Put the sensor on anything on screen (e.g. another app's red).");
-    let mut known = app.external_rgb.is_some();
-    ui.checkbox(&mut known, "I know the 8-bit RGB value shown there");
+    let mut known = app.external_color.is_some();
+    ui.checkbox(&mut known, "I know the color shown there");
     if known {
-        let rgb = app.external_rgb.get_or_insert([255, 0, 0]);
-        ui.horizontal(|ui| {
-            for v in rgb.iter_mut() {
-                ui.add(egui::DragValue::new(v).range(0..=255));
-            }
-        });
-        ui.small("Compared against sRGB, so you can see whether the app or Windows color-manages it.");
+        known_color_controls(app.external_color.get_or_insert_default(), ui);
     } else {
-        app.external_rgb = None;
+        app.external_color = None;
     }
 
     if !app.displays.is_empty() {
@@ -266,13 +260,63 @@ fn external_controls(app: &mut App, ui: &mut Ui) {
         }
         if let Some(d) = app.measured_display().cloned() {
             let request = app.current_request().unwrap_or_default();
-            display_mode_note(ui, "That display is", &d, request);
+            display_mode_note(ui, Source::OtherApp, &d, request);
         }
     }
 }
 
+/// Type in the color another app is meant to show, in any standard space.
+fn known_color_controls(color: &mut KnownColor, ui: &mut Ui) {
+    // Switching space keeps the numbers, so "red" stays "red" in the new space.
+    egui::ComboBox::from_label("color space")
+        .selected_text(color.space.name())
+        .show_ui(ui, |ui| {
+            for space in StandardSpace::ALL {
+                ui.selectable_value(&mut color.space, space, space.name());
+            }
+        });
+    ui.horizontal(|ui| {
+        for v in color.rgb.iter_mut() {
+            if color.as_8bit {
+                let mut byte = (*v * 255.0).round() as u8;
+                if ui.add(egui::DragValue::new(&mut byte).range(0..=255)).changed() {
+                    *v = f64::from(byte) / 255.0;
+                }
+            } else {
+                ui.add(egui::DragValue::new(v).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
+            }
+        }
+        ui.selectable_value(&mut color.as_8bit, true, "0–255");
+        ui.selectable_value(&mut color.as_8bit, false, "0–1")
+            .on_hover_text("As in CSS, for example color(display-p3 1 0 0).");
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (name, preset) in PRESETS_WIDE {
+            let [r, g, b] = PatchColor::Encoded { space: color.space, rgb: *preset }.preview_srgb8();
+            if ui.button(RichText::new("■").color(Color32::from_rgb(r, g, b))).on_hover_text(*name).clicked() {
+                color.rgb = *preset;
+            }
+        }
+    });
+    ui.small(format!(
+        "Readings are compared against this {} color. Pick the space the image or page really uses.",
+        color.space.name()
+    ));
+}
+
+/// Where the color being measured comes from.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    PatchWindow,
+    OtherApp,
+}
+
 /// One line saying how Windows treats the display, with the details on hover.
-fn display_mode_note(ui: &mut Ui, prefix: &str, d: &DisplayInfo, color: PatchColor) {
+fn display_mode_note(ui: &mut Ui, source: Source, d: &DisplayInfo, color: PatchColor) {
+    let prefix = match source {
+        Source::PatchWindow => "The patch is on",
+        Source::OtherApp => "That display is",
+    };
     let mode_color = match d.mode {
         ColorMode::Sdr => Color32::GRAY,
         ColorMode::AutoColorManaged | ColorMode::Hdr => Color32::from_rgb(60, 120, 200),
@@ -287,6 +331,14 @@ fn display_mode_note(ui: &mut Ui, prefix: &str, d: &DisplayInfo, color: PatchCol
     let consequence = match (d.mode.manages_untagged(), color.is_untagged()) {
         (true, true) => "8-bit values here are treated as sRGB and converted for the panel, so you'll measure sRGB colors, not the panel's own primaries.",
         (false, true) => "8-bit values drive the panel directly, so you'll measure the panel's own primaries.",
+        (true, false) if source == Source::OtherApp => {
+            "Windows converts these colors for the panel if the app tells it their color space. \
+             Otherwise it treats them as sRGB."
+        }
+        (false, false) if source == Source::OtherApp => {
+            "Windows doesn't convert colors here. The app has to do it using the display's profile, \
+             or its values drive the panel directly."
+        }
         (true, false) => "scRGB colors are converted for the panel; colors beyond its gamut are clipped to its limits.",
         (false, false) => "Without color management, scRGB colors outside sRGB are clipped to sRGB.",
     };

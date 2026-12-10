@@ -93,6 +93,9 @@ Then:
 3. In the Probe tab, tick **Show the patch window**, drag the window onto the
    display you want to test, lay the sensor flat on it (diffuser arm swung
    away from the lens), and press **Measure**.
+   To measure another app instead, leave the patch window off and, if you know
+   the color it is meant to show, enter it in sRGB, Display P3, Adobe RGB or
+   Rec.2020.
 4. The line under the patch controls says how Windows treats that display.
    With **Auto color management** or **HDR** on, 8-bit colors are treated as
    sRGB and converted for the panel, so they measure as sRGB. Switch the patch

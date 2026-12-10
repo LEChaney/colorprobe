@@ -125,7 +125,7 @@ fn contents(app: &App, ui: &mut Ui) {
 fn spectrum_viewer(app: &mut App, ui: &mut Ui) {
     ui.heading("Inside a spectral correction file");
     ui.label(
-        "A CCSS file is a handful of emission spectra measured from a type of display with a          spectrometer: usually its white, red, green and blue. Spiky lines mean phosphors or          quantum dots, a narrow blue spike plus one broad yellow hump means a white-LED          backlight, three clean narrow peaks mean OLED. The correction fits the sensor-to-XYZ          matrix to these spectra, so it is right only for displays whose light looks like them.",
+        "A CCSS file is a handful of emission spectra measured from a type of display with a spectrometer: usually its white, red, green and blue. Spiky lines mean phosphors or          quantum dots, a narrow blue spike plus one broad yellow hump means a white-LED          backlight, three clean narrow peaks mean OLED. The correction fits the sensor-to-XYZ          matrix to these spectra, so it is right only for displays whose light looks like them.",
     );
     let files = app.ccss_files.clone();
     let current = app.spectrum_file.clone().or_else(|| files.first().cloned());

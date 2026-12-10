@@ -11,7 +11,7 @@ use crate::color::calibration::{Calibration, CalibrationSource};
 use crate::color::mhc2_calibration::{Targets, WhiteTarget};
 use crate::color::rgb_space::TransferFunction;
 use crate::display_calibration;
-use crate::color::patch_color::{PatchColor, StandardSpace};
+use crate::color::patch_color::{KnownColor, PatchColor, StandardSpace};
 use crate::color::{ccss, ccss_match};
 use crate::explain::color_source::DisplaySources;
 use crate::platform::ProfileSetup;
@@ -136,9 +136,9 @@ pub struct App {
     pub tab: Tab,
 
     pub patch: Patch,
-    /// When the patch window is off, the RGB value another app is showing
+    /// When the patch window is off, the color another app is showing
     /// (so the probe can compare against it). `None` = unknown.
-    pub external_rgb: Option<[u8; 3]>,
+    pub external_color: Option<KnownColor>,
     /// When the patch window is off, the display the sensor is on (GDI name).
     pub sensor_display: Option<String>,
     /// All displays and their color modes, refreshed now and then.
@@ -242,7 +242,7 @@ impl App {
             error: None,
             tab: Tab::Probe,
             patch,
-            external_rgb: None,
+            external_color: None,
             sensor_display: None,
             displays: platform::displays(),
             displays_checked: Instant::now(),
@@ -324,7 +324,7 @@ impl App {
         if self.patch.open {
             Some(self.patch.color)
         } else {
-            self.external_rgb.map(PatchColor::Untagged8)
+            self.external_color.map(|c| c.request())
         }
     }
 
@@ -703,7 +703,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
             ui.label(egui::RichText::new(format!("In use: {}", self.calibration_label())).strong());
             if run == PendingRun::Probe {
                 ui.small(
-                    "Asked once, before the first reading. If you move the sensor to another screen,                      change it under \"3. Spectral correction\" on the Probe page.",
+                    "Asked once, before the first reading. If you move the sensor to another screen, change it under \"3. Spectral correction\" on the Probe page.",
                 );
             }
             if !self.has_spectral_correction() {

@@ -199,6 +199,9 @@ fn describe_gamut_membership(xy: Xy) -> Insight {
     Insight::new("Gamut", text, Tone::Info)
 }
 
+/// Readings closer than this to a color (Δu′v′) count as matching it.
+const MATCH_DISTANCE: f64 = 0.006;
+
 /// Compare the measurement with what was requested.
 fn compare_with_request(xyz: Xyz, xy: Xy, req: PatchColor, white: Option<Xyz>, mode: Option<ColorMode>) -> Vec<Insight> {
     let mut out = Vec::new();
@@ -247,7 +250,17 @@ fn compare_with_request(xyz: Xyz, xy: Xy, req: PatchColor, white: Option<Xyz>, m
         hue_shift += 360.0;
     }
 
-    let (verdict, tone) = verdict(req, mode, du_v, sat_ratio);
+    let matches = |target: Xy| xy.to_uv().distance(target.to_uv()) < MATCH_DISTANCE;
+    let cut_to_srgb = !matches(target) && req.clipped_to_srgb_xy().is_some_and(matches);
+    let (verdict, tone) = if cut_to_srgb {
+        (
+            "This matches the color cut down to sRGB. Something limited it to sRGB on the way: \
+             the app, Windows, or a panel that is no wider than sRGB.",
+            Tone::Warning,
+        )
+    } else {
+        verdict(req, mode, du_v, sat_ratio)
+    };
     out.push(Insight::new(
         "Versus requested color",
         format!(
@@ -268,7 +281,7 @@ fn compare_with_request(xyz: Xyz, xy: Xy, req: PatchColor, white: Option<Xyz>, m
 fn verdict(req: PatchColor, mode: Option<ColorMode>, du_v: f64, sat_ratio: f64) -> (&'static str, Tone) {
     let untagged = req.is_untagged();
     let managed = mode.map(ColorMode::manages_untagged);
-    if du_v < 0.006 {
+    if du_v < MATCH_DISTANCE {
         let text = match (untagged, managed) {
             (true, Some(true)) => {
                 "Matches sRGB. Windows color management read the 8-bit value as sRGB and \
@@ -296,6 +309,10 @@ fn verdict(req: PatchColor, mode: Option<ColorMode>, du_v: f64, sat_ratio: f64) 
             (true, _) => {
                 "More saturated than sRGB intends. Typical of a wide-gamut panel showing 8-bit \
                  values without color management: the value drives the panel's own, wider primary."
+            }
+            (false, Some(false)) => {
+                "More saturated than requested. Windows doesn't manage colors on this display, \
+                 so the values probably drove the panel's own, wider primaries directly."
             }
             (false, _) => {
                 "More saturated than requested. The OS conversion or the display's profile may \
@@ -359,6 +376,21 @@ mod tests {
         let insights = explain(&ctx, p3_red, Some(req), None, Some(ColorMode::AutoColorManaged));
         let versus = insights.iter().find(|i| i.heading == "Versus requested color").unwrap();
         assert!(versus.text.contains("clipped"), "{}", versus.text);
+    }
+
+    #[test]
+    fn p3_red_shown_as_srgb_red_is_called_out() {
+        let ctx = Context::new();
+        let req = PatchColor::Encoded {
+            space: crate::color::patch_color::StandardSpace::DisplayP3,
+            rgb: [1.0, 0.0, 0.0],
+        };
+        let versus = |xy: Xy| {
+            let insights = explain(&ctx, xy.to_xyz(50.0), Some(req), None, Some(ColorMode::AutoColorManaged));
+            insights.into_iter().find(|i| i.heading == "Versus requested color").unwrap().text
+        };
+        assert!(versus(Xy::new(0.64, 0.33)).contains("cut down to sRGB"));
+        assert!(versus(Xy::new(0.68, 0.32)).contains("Matches the requested color"));
     }
 
     #[test]

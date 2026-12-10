@@ -585,6 +585,24 @@ pub fn set_hdr(device_name: &str, enabled: bool) -> Result<(), String> {
     }
 }
 
+/// Set a display's current mode again, as if it had changed. Windows then
+/// reconfigures the output; the screen blanks briefly.
+pub fn reset_display_mode(device_name: &str) -> Result<(), String> {
+    use windows::Win32::Graphics::Gdi::{
+        CDS_RESET, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+    };
+    let name = HSTRING::from(device_name);
+    let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    // SAFETY: `mode` is a valid DEVMODEW with its size set, and both calls only read the name.
+    let status = unsafe {
+        if !EnumDisplaySettingsW(&name, ENUM_CURRENT_SETTINGS, &mut mode).as_bool() {
+            return Err(format!("could not read the display mode of {device_name}"));
+        }
+        ChangeDisplaySettingsExW(&name, Some(&mode), None, CDS_RESET, None)
+    };
+    if status == DISP_CHANGE_SUCCESSFUL { Ok(()) } else { Err(format!("Windows refused to reset {device_name} ({})", status.0)) }
+}
+
 /// What DXGI reports for the output with this GDI name.
 pub fn dxgi_colorimetry(device_name: &str) -> Option<super::DxgiColorimetry> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6};

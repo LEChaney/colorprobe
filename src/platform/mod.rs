@@ -237,12 +237,20 @@ pub fn expected_gamma_ramp(device_name: &str) -> GammaRamp {
 /// and Settings), but on some systems the color pipeline keeps the previous
 /// profile's matrix and curves until the display is reconfigured. Switching
 /// Auto Color Management off and back on forces that reload; in HDR mode,
-/// switching HDR off and back on does. The screen blanks briefly, and this
+/// switching HDR off and back on does; in plain SDR the display mode is set
+/// again. The screen blanks briefly, and this
 /// blocks for a few seconds.
 pub fn reload_active_profile(device_name: &str) -> Result<(), String> {
     let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
     match display_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?.mode {
-        ColorMode::Sdr => {}
+        ColorMode::Sdr => {
+            // Windows normally loads a new default by itself here. This is
+            // only a nudge, so a refusal doesn't matter: the calibration
+            // checks that its profile took effect.
+            #[cfg(windows)]
+            let _ = windows::reset_display_mode(device_name);
+            pause(1500);
+        }
         ColorMode::AutoColorManaged => {
             set_auto_color_management(device_name, false)?;
             pause(1500);

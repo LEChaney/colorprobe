@@ -15,6 +15,11 @@
 //! monitor's own RGB sliders while the same batch of one white patch repeats
 //! ([`Flow::white_balance`]), until [`Flow::finish_white_adjustment`].
 //!
+//! In SDR this works with or without Auto Color Management, and gives the same
+//! kind of profile (see [`crate::color::mhc2_calibration`]). Only the checks
+//! differ: without ACM, sRGB patches reach the panel unconverted, so accuracy
+//! is measured with the values a color-managed app would send.
+//!
 //! The previous default stays associated with the display, so it can be
 //! chosen again in Settings → Display → Color profile.
 
@@ -22,11 +27,13 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::color::icc::IccProfile;
 use crate::color::icc_write::DisplayProfile;
 use crate::color::matrix::Mat3;
-use crate::color::mhc2_calibration::{self as cal, NativeMeasurements, NativeModel, Reading, Targets, WhiteTarget};
+use crate::color::mhc2_calibration::{self as cal, DeviceSpace, NativeMeasurements, NativeModel, Reading, Targets, WhiteTarget};
 use crate::color::mhc2_hdr::{self as hdr, HdrMeasurements, HdrModel};
 use crate::color::patch_color::PatchColor;
+use crate::color::rgb_space::TransferFunction;
 use crate::color::temperature::D65;
 use crate::color::white_balance::{HdrLevel, WhiteBalance};
 use crate::color::xyz::{Xy, Xyz};
@@ -37,7 +44,8 @@ use crate::platform::{self, ColorMode, DisplayInfo};
 
 /// Signal levels (8-bit) measured for each channel of the bare panel.
 const LEVELS: [u8; 19] = [8, 16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 255];
-/// Gray levels checked after calibrating.
+/// The gray that shows whether Windows applies a new profile's curves.
+const CHECK_GRAY: u8 = 128;
 /// Time for Windows to load a newly associated profile.
 pub const PROFILE_SETTLE: Duration = Duration::from_secs(4);
 /// Time for the monitor to settle after the last slider change.
@@ -51,15 +59,21 @@ pub struct ProfileWait {
     pub device: String,
     pub name: String,
     /// The red primary the profile declares, which Windows reports (DXGI)
-    /// once the profile is in use.
-    pub red: Xy,
+    /// once the profile is in use. `None` without Auto Color Management:
+    /// there DXGI may go on reporting what the monitor says about itself.
+    pub red: Option<Xy>,
 }
 
 impl ProfileWait {
     /// Is Windows using the profile yet?
     pub fn loaded(&self) -> bool {
+        let Some(red) = self.red else {
+            return platform::profile_setup(&self.device)
+                .and_then(|s| s.default_profile)
+                .is_some_and(|p| p.eq_ignore_ascii_case(&self.name));
+        };
         platform::dxgi_colorimetry(&self.device)
-            .is_some_and(|d| (d.red.x - self.red.x).abs() < 0.002 && (d.red.y - self.red.y).abs() < 0.002)
+            .is_some_and(|d| (d.red.x - red.x).abs() < 0.002 && (d.red.y - red.y).abs() < 0.002)
     }
 }
 
@@ -128,11 +142,17 @@ pub struct Flow {
     /// Grays through the finished profile.
     tone: Option<ToneCurve>,
     model: Option<NativeModel>,
+    /// SDR: the RGB space the pass 1 profile declares.
+    space: Option<DeviceSpace>,
+    /// HDR: the pass 1 matrix.
     first: Option<Mat3>,
     target: Option<Mat3>,
     report: String,
-    /// Calibrating Windows' HDR mode rather than SDR with ACM.
+    /// Calibrating Windows' HDR mode rather than SDR.
     hdr: bool,
+    /// SDR without Auto Color Management: Windows passes values through, and
+    /// apps do any color conversion.
+    unmanaged: bool,
     built_in: bool,
     /// SDR white in HDR mode (cd/m²): the patch window's scRGB 1.0.
     sdr_white: f64,
@@ -167,9 +187,11 @@ impl Flow {
             }
             ColorMode::Hdr => {}
             ColorMode::Sdr => {
-                return Err("Auto Color Management is off for this display. Windows only applies MHC2 calibration with \
-                     ACM (or HDR) on: turn it on in Settings → Display, then try again."
-                    .into());
+                if platform::mhc2_capabilities(&display.device_name).is_some_and(|c| !c.supported) {
+                    return Err("The graphics driver doesn't support Windows' hardware calibration (MHC2) on this \
+                         display, so a profile could not correct it."
+                        .into());
+                }
             }
         }
         let stamp = timestamp();
@@ -200,10 +222,12 @@ impl Flow {
             after: None,
             tone: None,
             model: None,
+            space: None,
             first: None,
             target: None,
             report: String::new(),
             hdr,
+            unmanaged: display.mode == ColorMode::Sdr,
             built_in: display.built_in,
             sdr_white,
             hdr_model: None,
@@ -219,7 +243,8 @@ impl Flow {
                 flow.display_name, sdr_white
             );
         } else {
-            let _ = writeln!(flow.report, "Calibrating {} to {}", flow.display_name, describe(targets));
+            let how = if flow.unmanaged { ", without Auto Color Management" } else { "" };
+            let _ = writeln!(flow.report, "Calibrating {} to {}{how}", flow.display_name, describe(targets));
         }
         let _ = writeln!(flow.report, "Previous default profile: {}", flow.previous.as_deref().unwrap_or("none"));
         if steps.skip_baseline {
@@ -281,21 +306,22 @@ impl Flow {
                 let model = NativeModel::from_measurements(&NativeMeasurements { black, ramps })?;
                 self.report.push_str(&model_report(&model, self.targets));
                 let target = cal::target_matrix(&model, self.targets.white);
-                let first = cal::initial_matrix(&model, &target);
-                let profile = cal::calibrated_profile(&model, self.targets, &first, "colorprobe calibration (pass 1)".into());
+                let space = DeviceSpace::new(&model, self.targets.white).ok_or("the measured primaries are not independent")?;
+                let profile = cal::calibrated_profile(&model, self.targets, &space, "colorprobe calibration (pass 1)".into());
                 let name = self.first_name.clone();
                 let wait = self.install_as_default(&name, &profile)?;
                 self.model = Some(model);
-                self.first = Some(first);
+                self.space = Some(space);
                 self.target = Some(target);
                 self.phase = Phase::Primaries;
                 let mut patches = vec![("black".to_owned(), PatchColor::Untagged8([0, 0, 0]))];
-                for (c, name) in ["sRGB red", "sRGB green", "sRGB blue"].iter().enumerate() {
+                for (c, name) in ["red", "green", "blue"].iter().enumerate() {
                     let mut rgb = [0u8; 3];
                     rgb[c] = 255;
                     patches.push(((*name).to_owned(), PatchColor::Untagged8(rgb)));
                 }
                 patches.push(("white".to_owned(), PatchColor::Untagged8([255; 3])));
+                patches.push((format!("gray {CHECK_GRAY}"), PatchColor::Untagged8([CHECK_GRAY; 3])));
                 Ok(Some(Batch {
                     title: "Checking how Windows applies it",
                     patches,
@@ -304,26 +330,31 @@ impl Flow {
                 }))
             }
             Phase::Primaries => {
-                let [black, r, g, b, white] = readings else { return Err("expected 5 readings".into()) };
+                let [black, r, g, b, white, gray] = readings else { return Err("expected 6 readings".into()) };
                 let col = |p: &Xyz| [p.x - black.x, p.y - black.y, p.z - black.z];
                 let measured = Mat3::from_columns(col(r), col(g), col(b));
-                let (Some(model), Some(first), Some(target)) = (&self.model, &self.first, &self.target) else {
+                let (Some(model), Some(space), Some(target)) = (&self.model, &self.space, &self.target) else {
                     return Err("calibration state lost".into());
                 };
+                check_profile_applied(model, space, self.targets.tone, Xyz::from_array(col(white)), Xyz::from_array(col(gray)))?;
                 let sum = Xyz::from_array(measured.apply([1.0; 3]));
                 let (target, note) = balanced_target(model, target, sum, Xyz::from_array(col(white)));
                 self.report.push_str(&note);
-                let refined =
-                    cal::refine_matrix(first, &measured, &target).ok_or("measured primaries are not independent")?;
-                let refined = cal::fit_white_in_range(model, &refined);
-                let _ = writeln!(self.report, "Matrix after pass 1:\n{}\nRefined:\n{}", fmt_mat(first), fmt_mat(&refined));
-                check_refinement(first, &refined)?;
+                // With ACM, Windows converted the sRGB patches to our space;
+                // without it, they were the panel's own channels.
+                let response = if self.unmanaged { measured } else { space.response_from_srgb(&measured) };
+                let refined = space.refine(&response, &target).ok_or("measured primaries are not independent")?;
+                let _ = writeln!(self.report, "Declared space after pass 1:\n{}\nRefined:\n{}", fmt_space(space), fmt_space(&refined));
+                check_refinement(&space.declared, &refined.declared)?;
                 let profile = cal::calibrated_profile(model, self.targets, &refined, format!("colorprobe calibration {}", timestamp()));
                 let name = self.final_name.clone();
                 let wait = self.install_as_default(&name, &profile)?;
                 self.phase = Phase::After;
-                let mut patches = srgb_patches();
+                let mut patches = if self.unmanaged { app_managed_patches(&refined)? } else { srgb_patches() };
                 patches.extend(SDR_CODES.iter().map(|&l| (format!("gray {l}"), PatchColor::Untagged8([l; 3]))));
+                if self.unmanaged {
+                    patches.extend(srgb_patches());
+                }
                 Ok(Some(Batch {
                     title: "After: sRGB accuracy and gray ramp",
                     patches,
@@ -339,7 +370,13 @@ impl Flow {
                 let after = accuracy::evaluate(TestSpace::Srgb8, &readings[..n], None);
                 let grays: Vec<(f64, Xyz)> =
                     SDR_CODES.iter().zip(&readings[n..]).map(|(&l, &xyz)| (f64::from(l) / 255.0, xyz)).collect();
-                self.finish(&after, &grays);
+                let raw = if self.unmanaged {
+                    let raw = readings.get(n + SDR_CODES.len()..2 * n + SDR_CODES.len()).ok_or("missing readings")?;
+                    Some(accuracy::evaluate(TestSpace::Srgb8, raw, None))
+                } else {
+                    None
+                };
+                self.finish(&after, raw.as_ref(), &grays);
                 self.tone = ToneCurve::sdr(self.targets.tone, &grays);
                 self.after = Some(after);
                 Ok(None)
@@ -368,7 +405,7 @@ impl Flow {
         if any_installed && let Err(e) = platform::reload_active_profile(&self.device) {
             let _ = writeln!(
                 self.report,
-                "Could not make Windows reload the profile ({e}): switch Auto Color Management off and on in Settings → Display."
+                "Could not make Windows reload the profile ({e}): if colors look wrong, switch Auto Color Management or HDR off and on in Settings → Display, or restart the PC."
             );
         }
         if any_installed
@@ -532,10 +569,12 @@ impl Flow {
     /// Wait for the already installed pass-through profile (again).
     fn passthrough_wait(&self) -> Result<ProfileWait, String> {
         let red = cal::passthrough_profile().red.xy().ok_or("the pass-through profile has no red primary")?;
-        Ok(ProfileWait { device: self.device.clone(), name: self.pass_name.clone(), red })
+        Ok(ProfileWait { device: self.device.clone(), name: self.pass_name.clone(), red: (!self.unmanaged).then_some(red) })
     }
 
-    fn finish(&mut self, after: &SpaceResult, grays: &[(f64, Xyz)]) {
+    /// Without ACM, `after` is what color-managed apps show and `raw` what
+    /// the other apps show.
+    fn finish(&mut self, after: &SpaceResult, raw: Option<&SpaceResult>, grays: &[(f64, Xyz)]) {
         // Only the final profile stays.
         for name in self.installed.iter().filter(|n| **n != self.final_name) {
             let _ = platform::remove_profile_for(&self.device, name, self.hdr);
@@ -544,13 +583,29 @@ impl Flow {
         self.installed.retain(|n| *n == self.final_name);
         let _ = writeln!(self.report, "\n== Calibrated: {} ==", self.final_name);
         if let Some(b) = &self.baseline {
-            self.report.push_str(&space_report("Before", b));
+            self.report.push_str(&space_report(if raw.is_some() { "Before, in apps without color management" } else { "Before" }, b));
         }
-        self.report.push_str(&space_report("After", after));
+        self.report.push_str(&space_report(if raw.is_some() { "After, in color-managed apps" } else { "After" }, after));
+        if let Some(raw) = raw {
+            self.report.push_str(&space_report("After, in apps without color management", raw));
+        }
         self.report.push_str(&gray_report(grays, self.targets));
-        if let Some(b) = &self.baseline {
-            let (wb, wa) = (accuracy::averages(b), accuracy::averages(after));
-            let _ = writeln!(self.report, "Average sRGB ΔE00: before {:.2}, after {:.2}", wb.0, wa.0);
+        let average = |r: &SpaceResult| accuracy::averages(r).0;
+        match (&self.baseline, raw) {
+            (Some(b), None) => {
+                let _ = writeln!(self.report, "Average sRGB ΔE00: before {:.2}, after {:.2}", average(b), average(after));
+            }
+            (before, Some(raw)) => {
+                let before = before.as_ref().map_or(String::new(), |b| format!("before {:.2}, ", average(b)));
+                let _ = writeln!(
+                    self.report,
+                    "Average sRGB ΔE00 in apps without color management: {before}after {:.2}\n\
+                     Average sRGB ΔE00 in color-managed apps: after {:.2}",
+                    average(raw),
+                    average(after)
+                );
+            }
+            (None, None) => {}
         }
         let _ = writeln!(
             self.report,
@@ -566,13 +621,15 @@ impl Flow {
     /// default. Returns what to wait for before measuring with it.
     fn install_as_default(&mut self, name: &str, profile: &DisplayProfile) -> Result<ProfileWait, String> {
         let path = save_path(name).map_err(|e| e.to_string())?;
-        std::fs::write(&path, profile.to_bytes()).map_err(|e| format!("writing {}: {e}", path.display()))?;
+        let bytes = profile.to_bytes();
+        std::fs::write(&path, &bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
         platform::install_profile(&path)?;
         self.installed.push(name.to_owned());
         platform::add_default_profile_for(&self.device, name, self.hdr)?;
         platform::reload_active_profile(&self.device)?;
-        let red = profile.red.xy().ok_or("the profile's red primary has no chromaticity")?;
-        Ok(ProfileWait { device: self.device.clone(), name: name.to_owned(), red })
+        // As Windows reads it from the file, which can differ slightly from what we asked for.
+        let red = IccProfile::parse(&bytes).map_err(|e| e.to_string())?.red.ok_or("the profile's red primary has no chromaticity")?;
+        Ok(ProfileWait { device: self.device.clone(), name: name.to_owned(), red: (!self.unmanaged).then_some(red) })
     }
 }
 
@@ -987,6 +1044,19 @@ fn srgb_patches() -> Vec<(String, PatchColor)> {
     accuracy::test_patches(TestSpace::Srgb8).into_iter().map(|p| (p.name.to_owned(), p.color)).collect()
 }
 
+/// The sRGB test patches as a color-managed app would send them to a display
+/// without ACM: converted with the profile.
+fn app_managed_patches(space: &DeviceSpace) -> Result<Vec<(String, PatchColor)>, String> {
+    srgb_patches()
+        .into_iter()
+        .map(|(name, color)| {
+            let PatchColor::Untagged8(rgb) = color else { return Ok((name, color)) };
+            let sent = space.app_values(rgb.map(|v| f64::from(v) / 255.0)).ok_or("the declared primaries are not independent")?;
+            Ok((format!("{name}, color-managed"), PatchColor::Untagged8(sent)))
+        })
+        .collect()
+}
+
 /// Where profile files are written before installing (a copy stays there).
 /// [`cal::balance_target`], unless its gains are too large to be the panel's
 /// own unevenness. Also returns a line for the report.
@@ -1079,6 +1149,32 @@ fn gray_report(grays: &[(f64, Xyz)], targets: Targets) -> String {
     s
 }
 
+/// Windows may make a profile the default yet not apply its curves. If white
+/// and a mid gray (black subtracted) look like the bare panel rather than the
+/// calibrated one, stop: refining from that would build on nothing.
+fn check_profile_applied(model: &NativeModel, space: &DeviceSpace, tone: TransferFunction, white: Xyz, gray: Xyz) -> Result<(), String> {
+    /// A smaller change than this can't be told from measurement noise.
+    const VISIBLE: f64 = 0.03;
+    let code = f64::from(CHECK_GRAY) / 255.0;
+    let light = |shares: [f64; 3]| Xyz::from_array(model.matrix().apply(shares));
+    let calibrated = [light(space.gains), light(space.gains.map(|g| g * tone.decode(code)))];
+    let bare = [light([1.0; 3]), light(std::array::from_fn(|c| model.curves[c].light(code)))];
+    let apart = |a: &[Xyz; 2], b: &[Xyz; 2]| {
+        a.iter()
+            .zip(b)
+            .flat_map(|(a, b)| a.to_array().into_iter().zip(b.to_array()).map(|(x, y)| (x - y).abs() / b.y))
+            .fold(0.0, f64::max)
+    };
+    let measured = [white, gray];
+    if apart(&calibrated, &bare) > VISIBLE && apart(&measured, &bare) < apart(&measured, &calibrated) {
+        return Err("Windows made the new profile the default but isn't applying its correction: white and gray \
+             still look like the uncorrected panel. Try again after restarting the PC. If it happens again, this \
+             display's graphics driver probably ignores these profiles"
+            .into());
+    }
+    Ok(())
+}
+
 /// The refinement only corrects small errors in how Windows applies the
 /// pass 1 profile. If it has to remix the channels heavily, the bare panel
 /// was not measured bare (usually: Windows was still using the previous
@@ -1101,6 +1197,15 @@ fn check_refinement(first: &Mat3, refined: &Mat3) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The primaries a space declares, and how far each channel is dimmed.
+fn fmt_space(space: &DeviceSpace) -> String {
+    let channels = ["red", "green", "blue"].iter().enumerate().map(|(c, name)| {
+        let xyz = cal::xyz_of_column(&space.declared, c);
+        format!("  {name:<6} xy {}  channel at {:.1}%", fmt_xy(xyz.xy()), space.gains[c] * 100.0)
+    });
+    channels.collect::<Vec<_>>().join("\n")
 }
 
 fn fmt_mat(m: &Mat3) -> String {

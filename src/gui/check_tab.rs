@@ -79,10 +79,15 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
         );
     } else {
         ui.label(
-            "Measures the bare panel, then builds and installs an MHC2 profile so Windows corrects its gamut, white and tone curve. For a display in SDR with Auto Color Management on, or in HDR.",
+            "Measures the bare panel, then builds and installs an MHC2 profile that corrects its white and tone curve and describes its real colors. Works with Auto Color Management (ACM) on or off, and the same profile is meant to look the same either way.",
         );
+        if mode == Some(ColorMode::Sdr) {
+            ui.label(
+                "ACM is off for this display, so each app has to convert colors itself. Color-managed apps will show correct colors. Other apps get correct grays and white, but still the panel's own red, green and blue.",
+            );
+        }
         ui.small(
-            "Changes this display's default color profile: it installs a temporary pass-through profile, a first calibration, then the final one, switching Auto Color Management off and on after each so Windows really reloads it (the screen may flicker). Your current default stays in the list (Settings → Display → Color profile) and is put back if the run fails or you cancel. Quit vendor tools such as XPPen ColorMaster first: they can re-apply their own profile. About 110 patches, 3 minutes.",
+            "Changes this display's default color profile: it installs a temporary pass-through profile, a first calibration, then the final one, making Windows reload the display after each (the screen goes dark briefly). Your current default stays in the list (Settings → Display → Color profile) and is put back if the run fails or you cancel. Quit vendor tools such as XPPen ColorMaster first: they can re-apply their own profile. About 110 patches, 3 minutes.",
         );
     }
     let running = app.display_cal.is_some();
@@ -146,10 +151,9 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
         }
     });
     white_adjustment(app, ui);
-    let acm = matches!(mode, Some(ColorMode::AutoColorManaged | ColorMode::Hdr));
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(can_start(app) && acm, egui::Button::new(RichText::new("Calibrate this display").strong()))
+            .add_enabled(can_start(app) && mode.is_some(), egui::Button::new(RichText::new("Calibrate this display").strong()))
             .clicked()
         {
             app.request_run(super::app::PendingRun::Calibrate);
@@ -163,9 +167,6 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
             }
             None => {
                 ui.label("Waiting for the patch window to report its display…");
-            }
-            Some(_) if !acm => {
-                ui.label("The patch window's display needs Auto Color Management or HDR turned on.");
             }
             Some(_) => {
                 if let Some(d) = &app.patch.display {
@@ -610,6 +611,11 @@ fn accuracy_section(app: &mut App, ui: &mut Ui) {
     if app.accuracy_from_calibration {
         ui.label(RichText::new("Results of the calibration that just finished, measured through the new profile.").strong());
         ui.small("The calibration checks sRGB only. Run the test above to check the wider spaces too.");
+        if app.last_accuracy_mode == Some(crate::platform::ColorMode::Sdr) {
+            ui.small(
+                "Auto Color Management is off here, so these are the colors color-managed apps show. The calibration report also lists what other apps show.",
+            );
+        }
     }
     if let Some(mode) = app.last_accuracy_mode {
         ui.small(format!("Measured with: {}. Calibration: {}.", mode.label(), app.calibration_label()));

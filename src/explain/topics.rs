@@ -341,6 +341,19 @@ const TOPICS: &[Topic] = &[
                  apps may only notice when they next redraw.",
             ),
             (
+                "One profile, ACM on or off",
+                "With ACM on, Windows converts every app's colors to the display's, using the \
+                 profile. With ACM off, color-managed apps do the same conversion themselves, from \
+                 the same profile, and other apps don't convert at all. colorprobe's SDR \
+                 calibrations are built so both conversions end in the same light: the profile \
+                 states the panel's real primaries, and the white and tone corrections sit in the \
+                 MHC2 curves, which the graphics card applies either way. The profile says its \
+                 tone curve is sRGB even when you calibrate to gamma 2.2, because sRGB is what \
+                 ACM encodes with; the curves then turn that into 2.2 for everyone. With ACM off, \
+                 apps without color management get the right grays and white, but the panel's own \
+                 red, green and blue.",
+            ),
+            (
                 "The D50 oddity",
                 "An ICC profile does not store a display's colors as measured. It stores them \
                  as they would look after your eyes adapted to a standard white, D50 (a warm, \

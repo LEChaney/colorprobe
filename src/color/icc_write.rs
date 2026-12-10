@@ -1,8 +1,15 @@
 //! Writing an ICC display profile with a Windows `MHC2` calibration tag.
 //!
-//! The layout follows the profiles Windows' own HDR Calibration app writes:
-//! ICC version 4.3, a display ("mntr") class, an identity `chad`, and the
-//! primaries and white stored as they really are (not adapted to D50).
+//! Two layouts, both ICC version 4.3 display ("mntr") profiles:
+//!
+//! * [`Colorants::AdaptedToD50`]: what the ICC standard asks for. Primaries
+//!   are adapted to a D50 white and `chad` records how. Every color-managed
+//!   app reads this correctly, and Windows undoes the adaptation.
+//! * [`Colorants::Absolute`]: like the profiles Windows' own HDR Calibration
+//!   app writes, with an identity `chad` and the primaries and white as they
+//!   really are. Only for profiles that no app but Windows reads: anything
+//!   else would take the white for a tinted D50.
+//!
 //! Windows reads the chromaticities of `rXYZ`, `gXYZ`, `bXYZ` and `wtpt`,
 //! the peak luminance from `lumi`, and everything in the `MHC2` tag:
 //!
@@ -14,7 +21,9 @@
 //! The tone curves (`rTRC` …) are for older, ICC-aware apps; Windows'
 //! own pipeline ignores them.
 
+use super::adaptation::Method;
 use super::icc::Mhc2;
+use super::matrix::Mat3;
 use super::xyz::Xyz;
 
 /// The tone response written into the `rTRC`/`gTRC`/`bTRC` tags.
@@ -25,6 +34,16 @@ pub enum ToneCurve {
     /// A pure power law.
     Gamma(f64),
 }
+
+/// How the primaries and white are stored (see the module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Colorants {
+    AdaptedToD50,
+    Absolute,
+}
+
+/// The ICC profile connection space white, exactly as the header states it.
+const PCS_WHITE: Xyz = Xyz { x: 0.9642, y: 1.0, z: 0.8249 };
 
 /// Everything a calibrated display profile contains.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +59,7 @@ pub struct DisplayProfile {
     /// Peak white luminance, cd/m².
     pub luminance: f64,
     pub tone: ToneCurve,
+    pub colorants: Colorants,
     pub mhc2: Mhc2,
     /// A short `MSCA`-style note on how the profile was made (text tag).
     pub note: Option<String>,
@@ -48,14 +68,19 @@ pub struct DisplayProfile {
 impl DisplayProfile {
     /// The complete profile file.
     pub fn to_bytes(&self) -> Vec<u8> {
+        let (chad, white) = match self.colorants {
+            Colorants::AdaptedToD50 => (Method::Bradford.matrix(self.white, PCS_WHITE), PCS_WHITE),
+            Colorants::Absolute => (Mat3::IDENTITY, self.white),
+        };
+        let [red, green, blue] = without_negatives([self.red, self.green, self.blue].map(|c| chad.apply(c.to_array())));
         let mut tags: Vec<([u8; 4], Vec<u8>)> = vec![
             (*b"desc", mluc(&self.description)),
             (*b"cprt", mluc(&self.copyright)),
-            (*b"wtpt", xyz(self.white)),
-            (*b"rXYZ", xyz(self.red)),
-            (*b"gXYZ", xyz(self.green)),
-            (*b"bXYZ", xyz(self.blue)),
-            (*b"chad", sf32(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])),
+            (*b"wtpt", xyz(white)),
+            (*b"rXYZ", xyz(red)),
+            (*b"gXYZ", xyz(green)),
+            (*b"bXYZ", xyz(blue)),
+            (*b"chad", sf32(chad.0.as_flattened())),
             (*b"lumi", xyz(self.white.scaled(self.luminance))),
         ];
         let trc = curve(self.tone);
@@ -99,7 +124,7 @@ impl DisplayProfile {
         out.extend_from_slice(&[0; 4]); // device model
         out.extend_from_slice(&[0; 8]); // device attributes
         out.extend_from_slice(&[0; 4]); // rendering intent: perceptual
-        for v in [0.9642, 1.0, 0.8249] {
+        for v in PCS_WHITE.to_array() {
             out.extend_from_slice(&s15f16(v)); // PCS illuminant: D50
         }
         out.extend_from_slice(b"cprb"); // creator: colorprobe
@@ -110,6 +135,22 @@ impl DisplayProfile {
         out.extend_from_slice(&body);
         out
     }
+}
+
+/// Adapting very saturated primaries to D50 can make a component slightly
+/// negative (P3 red's Z, by 0.001), and Windows may reject such a profile.
+/// Raise those to zero and take the difference from the largest primary in
+/// that component, so that the three still add up to white.
+fn without_negatives(mut colorants: [[f64; 3]; 3]) -> [Xyz; 3] {
+    for k in 0..3 {
+        let missing: f64 = colorants.iter().map(|c| (-c[k]).max(0.0)).sum();
+        let largest = (0..3).max_by(|&a, &b| colorants[a][k].total_cmp(&colorants[b][k])).expect("three primaries");
+        for c in &mut colorants {
+            c[k] = c[k].max(0.0);
+        }
+        colorants[largest][k] -= missing;
+    }
+    colorants.map(Xyz::from_array)
 }
 
 fn s15f16(v: f64) -> [u8; 4] {
@@ -246,6 +287,7 @@ mod tests {
             white: crate::color::temperature::D65.to_xyz(1.0),
             luminance: 160.0,
             tone: ToneCurve::Srgb,
+            colorants: Colorants::Absolute,
             mhc2: Mhc2 {
                 min_nits: 0.2,
                 max_nits: 160.0,
@@ -259,15 +301,22 @@ mod tests {
 
     #[test]
     fn our_reader_reads_back_what_we_write() {
-        let p = sample();
+        for colorants in [Colorants::Absolute, Colorants::AdaptedToD50] {
+            reads_back(&DisplayProfile { colorants, ..sample() });
+        }
+    }
+
+    fn reads_back(p: &DisplayProfile) {
         let bytes = p.to_bytes();
         assert_eq!(bytes.len() % 4, 0);
         assert_eq!(u32::from_be_bytes(bytes[0..4].try_into().unwrap()) as usize, bytes.len());
         let back = IccProfile::parse(&bytes).unwrap();
         assert_eq!(back.description.as_deref(), Some("colorprobe test"));
         let p3 = RgbSpace::display_p3();
+        // Adapted, P3 red loses its slightly negative Z.
+        let close = if p.colorants == Colorants::Absolute { 1e-4 } else { 0.002 };
         for (got, want) in back.primaries().unwrap().iter().zip([p3.red, p3.green, p3.blue]) {
-            assert!((got.x - want.x).abs() < 1e-4 && (got.y - want.y).abs() < 1e-4, "{got:?} vs {want:?}");
+            assert!((got.x - want.x).abs() < close && (got.y - want.y).abs() < close, "{got:?} vs {want:?}");
         }
         assert!((back.luminance.unwrap() - 160.0).abs() < 1e-3);
         let mhc2 = back.mhc2.unwrap();

@@ -1,6 +1,6 @@
 //! `colorprobe calibrate`: measure the display under the patch window and
-//! install an MHC2 calibration profile for it (SDR with Auto Color
-//! Management). The steps live in [`colorprobe::display_calibration`]; this
+//! install an MHC2 calibration profile for it (SDR, with or without Auto
+//! Color Management, or HDR). The steps live in [`colorprobe::display_calibration`]; this
 //! drives them with the patch window and prints the report.
 
 use std::path::Path;

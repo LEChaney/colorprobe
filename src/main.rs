@@ -146,7 +146,7 @@ enum Command {
         settle_ms: u64,
     },
     /// Calibrate the display under the patch window and install an MHC2
-    /// profile for it (SDR with Auto Color Management on, or HDR: PQ tracking,
+    /// profile for it (SDR, with or without Auto Color Management, or HDR: PQ tracking,
     /// D65). Changes the display's default color profile; the previous one stays associated.
     Calibrate {
         #[arg(long)]

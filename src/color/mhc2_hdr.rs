@@ -26,7 +26,7 @@
 //!   Windows hands them to HDR apps and games for their tone mapping.
 
 use super::icc::Mhc2;
-use super::icc_write::{DisplayProfile, ToneCurve};
+use super::icc_write::{Colorants, DisplayProfile, ToneCurve};
 use super::matrix::Mat3;
 use super::mhc2_calibration::{ChannelCurve, LUT_SIZE, mhc2_matrix, xyz_of_column};
 use super::rgb_space::{RgbSpace, TransferFunction};
@@ -277,6 +277,7 @@ pub fn hdr_profile(
         white: D65.to_xyz(1.0),
         luminance: max_nits,
         tone: ToneCurve::Srgb,
+        colorants: Colorants::Absolute,
         mhc2: Mhc2 {
             // Windows may refuse a zero black; an OLED's is "unmeasurably low".
             min_nits: min_nits.max(0.0005),

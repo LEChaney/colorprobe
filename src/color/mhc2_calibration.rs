@@ -1,23 +1,28 @@
 //! Turning measurements of a display into an MHC2 calibration profile.
 //!
-//! Windows' color pipeline (with Auto Color Management on) treats every
-//! app's colors as linear light and converts them in three steps:
+//! One profile has to serve two situations:
 //!
-//! 1. **Matrix.** scRGB → CIE XYZ → *our* 3×3 adjustment (the MHC2 matrix)
-//!    → the panel's own RGB, using the primaries the profile declares.
-//! 2. **Encode** for the wire, with the sRGB curve (SDR).
-//! 3. **Lookup tables.** One curve per channel (the MHC2 LUTs), applied to
-//!    the encoded signal just before it leaves the graphics card.
+//! * **Auto Color Management (ACM) on.** Windows reads the primaries and
+//!   white the profile declares, and converts every app's linear colors to
+//!   that RGB space itself. Apps are told the display is sRGB.
+//! * **ACM off.** Windows passes app values through. Color-managed apps read
+//!   the profile and convert their colors to the same RGB space themselves.
 //!
-//! So calibrating means three things:
+//! Either way the result is encoded with the sRGB curve and goes through the
+//! MHC2 stage (matrix, then one lookup table per channel) in the graphics
+//! card. So if *everything the panel needs* is either in the declared
+//! primaries or in the lookup tables, both routes give the same light:
 //!
-//! * **Declare the true primaries.** Measure full red, green and blue on the
-//!   bare panel, so step 1 lands colors in the right place.
-//! * **Fix the tone response** in step 3. Measure how much light each channel
-//!   gives at each signal level, and build curves that make "sRGB-encoded
-//!   value v" produce exactly the light the sRGB curve promises.
-//! * **Pick the white** with the matrix. A panel's own white is rarely D65;
-//!   the matrix can dim the strongest channel so that full white is D65.
+//! * **Declared primaries**: the panel's real red, green and blue, with a D65
+//!   white.
+//! * **Lookup tables**: make each channel follow the target tone curve, and
+//!   dim the stronger channels so that full R = G = B really is that white.
+//! * **The MHC2 matrix stays identity.** Windows applies it between the two,
+//!   in a space that depends on whether ACM is on, so a correction there
+//!   would be right in one mode and wrong in the other.
+//! * **The profile's own tone curves say sRGB**, whatever the target. That is
+//!   the encoding Windows uses under ACM. Apps that use it too send the same
+//!   values, and the tables then give them the same tone.
 //!
 //! The panel is measured "bare" through a temporary pass-through profile
 //! (sRGB primaries, identity matrix, identity curves), under which Windows
@@ -25,7 +30,7 @@
 
 use super::adaptation::Method;
 use super::icc::Mhc2;
-use super::icc_write::{DisplayProfile, ToneCurve};
+use super::icc_write::{Colorants, DisplayProfile, ToneCurve};
 use super::matrix::Mat3;
 use super::rgb_space::{RgbSpace, TransferFunction};
 use super::temperature::D65;
@@ -232,29 +237,75 @@ pub fn target_matrix(model: &NativeModel, white: WhiteTarget) -> Mat3 {
     }
 }
 
-/// A first guess at the MHC2 matrix, assuming Windows maps colors by their
-/// absolute XYZ: scRGB white (D65, Y = 1) stays D65 and the profile's white
-/// has Y = 1. [`refine_matrix`] corrects it from a measurement.
-pub fn initial_matrix(model: &NativeModel, target: &Mat3) -> Mat3 {
-    let to_srgb = RgbSpace::srgb().xyz_to_rgb();
-    scale(*target * to_srgb, 1.0 / model.white().y)
+/// The RGB space the calibrated display offers to Windows and to apps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeviceSpace {
+    /// Linear device RGB (1,1,1 = white) → XYZ, with a D65 white of Y = 1.
+    /// This is what the profile declares.
+    pub declared: Mat3,
+    /// The share of its full light each panel channel gives at device value
+    /// 1.0. The lookup tables apply it. The strongest channel has 1.
+    pub gains: [f64; 3],
 }
 
-/// Correct the MHC2 matrix from what full red, green and blue actually
-/// measured (black subtracted) with `current` installed.
-///
-/// The whole chain is linear: measured = Q · current · S, where S is sRGB's
-/// matrix and Q is whatever Windows and the panel do afterwards. We want
-/// Q · new · S = target, so new = current · S · measured⁻¹ · target · S⁻¹.
-pub fn refine_matrix(current: &Mat3, measured: &Mat3, target: &Mat3) -> Option<Mat3> {
-    let s = RgbSpace::srgb().rgb_to_xyz();
-    Some(*current * s * measured.inverse()? * *target * s.inverse()?)
+impl DeviceSpace {
+    /// From the panel's measured primaries. With [`WhiteTarget::Native`] the
+    /// primaries are declared as they look to an eye adapted to the panel's
+    /// white, so that white counts as D65 and needs no correction.
+    pub fn new(model: &NativeModel, white: WhiteTarget) -> Option<DeviceSpace> {
+        let native = model.white();
+        let panel = scale(model.matrix(), 1.0 / native.y);
+        let seen = match white {
+            WhiteTarget::D65 => panel,
+            WhiteTarget::Native => Method::Bradford.matrix(native.scaled(1.0 / native.y), D65.to_xyz(1.0)) * panel,
+        };
+        DeviceSpace::with_d65_white(seen, [1.0; 3])
+    }
+
+    /// Move a space's white to D65 by dimming channels: `drive` is how much
+    /// of each channel D65 takes.
+    fn with_d65_white(declared: Mat3, gains: [f64; 3]) -> Option<DeviceSpace> {
+        let drive = declared.inverse()?.apply(D65.to_xyz(1.0).to_array());
+        let gains: [f64; 3] = std::array::from_fn(|c| gains[c] * drive[c]);
+        let peak = gains.iter().copied().fold(f64::MIN, f64::max);
+        if !gains.iter().all(|g| g.is_finite() && *g > 0.0) {
+            return None;
+        }
+        Some(DeviceSpace { declared: declared * Mat3::diagonal(drive), gains: gains.map(|g| g / peak) })
+    }
+
+    /// Correct the space from how the display `responded` with it in use: a
+    /// matrix from linear device RGB to XYZ in cd/m² (black subtracted).
+    /// `target` is the light linear sRGB should give.
+    ///
+    /// A linear sRGB color c becomes device RGB d = declared⁻¹ · S · c, where
+    /// S is sRGB's matrix, and gives the light response · d. For that to be
+    /// target · c, declared must be S · target⁻¹ · response.
+    pub fn refine(&self, response: &Mat3, target: &Mat3) -> Option<DeviceSpace> {
+        let declared = RgbSpace::srgb().rgb_to_xyz() * target.inverse()? * *response;
+        DeviceSpace::with_d65_white(declared, self.gains)
+    }
+
+    /// The response (see [`DeviceSpace::refine`]) when what was measured is
+    /// linear sRGB → XYZ, converted to this space on the way.
+    pub fn response_from_srgb(&self, measured: &Mat3) -> Mat3 {
+        *measured * RgbSpace::srgb().xyz_to_rgb() * self.declared
+    }
+
+    /// The 8-bit values a color-managed app sends for an sRGB color when ACM
+    /// is off: converted to this space and encoded with the sRGB curve.
+    pub fn app_values(&self, srgb: [f64; 3]) -> Option<[u8; 3]> {
+        let space = RgbSpace::srgb();
+        let xyz = space.rgb_to_xyz().apply(srgb.map(|v| space.transfer.decode(v)));
+        let device = self.declared.inverse()?.apply(xyz);
+        Some(device.map(|v| (space.transfer.encode(v.clamp(0.0, 1.0)) * 255.0).round() as u8))
+    }
 }
 
 /// Adjust `target` so that white lands where it should, not just red, green
 /// and blue.
 ///
-/// [`refine_matrix`] gets the three primaries right and assumes white is
+/// [`DeviceSpace::refine`] gets the three primaries right and assumes white is
 /// their sum. Real panels deviate: full sRGB red also drives green and blue a
 /// little, and small errors at those low levels get "corrected" in a way that
 /// adds up to a tint in white. `sum` is what the primaries added up to and
@@ -272,28 +323,19 @@ pub fn balance_target(model: &NativeModel, target: &Mat3, sum: Xyz, white: Xyz) 
     Some((model.matrix() * Mat3::diagonal(gains) * to_channels * *target, gains))
 }
 
-/// Dim `matrix` just enough that white asks no panel channel for more than
-/// full, which would clip and tint it.
-pub fn fit_white_in_range(model: &NativeModel, matrix: &Mat3) -> Mat3 {
-    let white = matrix.apply(D65.to_xyz(model.white().y).to_array());
-    let Some(to_channels) = model.matrix().inverse() else { return *matrix };
-    let peak = to_channels.apply(white).into_iter().fold(1.0, f64::max);
-    scale(*matrix, 1.0 / peak)
-}
-
 /// The MHC2 lookup tables: for each encoded signal v, the panel signal
-/// that gives the light the target tone curve promises for v.
-pub fn lookup_tables(model: &NativeModel, tone: TransferFunction, size: usize) -> [Vec<f64>; 3] {
+/// that gives the light the target tone curve promises for v, with each
+/// channel dimmed to its share (`gains`).
+pub fn lookup_tables(model: &NativeModel, tone: TransferFunction, gains: [f64; 3], size: usize) -> [Vec<f64>; 3] {
     std::array::from_fn(|c| {
         (0..size)
             .map(|i| {
                 let v = i as f64 / (size - 1) as f64;
-                // Windows encoded the color's linear light d as v = sRGB(d).
+                // The color's linear light d arrives encoded as v = sRGB(d).
                 // For an sRGB tone the panel should show d itself; for a
                 // gamma 2.2 tone it should show v^2.2 (which is what an app's
                 // sRGB-encoded gray value v looks like on a 2.2 display).
-                let wanted = tone.decode(v);
-                model.curves[c].signal_for(wanted)
+                model.curves[c].signal_for(gains[c] * tone.decode(v))
             })
             .collect()
     })
@@ -311,29 +353,25 @@ pub(crate) fn mhc2_matrix(m: &Mat3) -> [[f64; 4]; 3] {
 }
 
 /// The calibrated profile.
-pub fn calibrated_profile(model: &NativeModel, targets: Targets, matrix: &Mat3, description: String) -> DisplayProfile {
-    let n = model.matrix();
-    let white = model.white();
-    let normalized = scale(n, 1.0 / white.y);
-    let tone = match targets.tone {
-        TransferFunction::Gamma(g) => ToneCurve::Gamma(g),
-        _ => ToneCurve::Srgb,
-    };
+pub fn calibrated_profile(model: &NativeModel, targets: Targets, space: &DeviceSpace, description: String) -> DisplayProfile {
+    let peak = model.matrix().apply(space.gains)[1];
     DisplayProfile {
         description,
         copyright: "Made with colorprobe".into(),
-        red: xyz_of_column(&normalized, 0),
-        green: xyz_of_column(&normalized, 1),
-        blue: xyz_of_column(&normalized, 2),
-        white: white.scaled(1.0 / white.y),
-        luminance: white.y,
-        tone,
+        red: xyz_of_column(&space.declared, 0),
+        green: xyz_of_column(&space.declared, 1),
+        blue: xyz_of_column(&space.declared, 2),
+        white: D65.to_xyz(1.0),
+        luminance: peak,
+        // Not the target tone: see the module docs.
+        tone: ToneCurve::Srgb,
+        colorants: Colorants::AdaptedToD50,
         mhc2: Mhc2 {
             min_nits: model.black.y.max(0.0),
-            max_nits: white.y,
-            matrix: mhc2_matrix(matrix),
+            max_nits: peak,
+            matrix: mhc2_matrix(&Mat3::IDENTITY),
             lut_size: LUT_SIZE as u32,
-            luts: lookup_tables(model, targets.tone, LUT_SIZE),
+            luts: lookup_tables(model, targets.tone, space.gains, LUT_SIZE),
         },
         note: Some(format!(
             "{{'Generator':'colorprobe','White':'{}','Tone':'{}'}}",
@@ -369,6 +407,7 @@ pub fn uncorrected_profile(claimed: &RgbSpace, description: &str) -> DisplayProf
         white: claimed.white.to_xyz(1.0),
         luminance: 100.0,
         tone: ToneCurve::Srgb,
+        colorants: Colorants::Absolute,
         mhc2: Mhc2 {
             min_nits: 0.1,
             max_nits: 100.0,
@@ -434,7 +473,7 @@ mod tests {
     fn tables_make_the_panel_follow_srgb() {
         let panel = fake_panel();
         let model = native(&panel);
-        let luts = lookup_tables(&model, TransferFunction::Srgb, LUT_SIZE);
+        let luts = lookup_tables(&model, TransferFunction::Srgb, [1.0; 3], LUT_SIZE);
         for v in [0.1, 0.3, 0.5, 0.8] {
             let i = (v * (LUT_SIZE - 1) as f64).round() as usize;
             let v = i as f64 / (LUT_SIZE - 1) as f64;
@@ -457,20 +496,105 @@ mod tests {
         assert!((peak - 1.0).abs() < 1e-9 && drive.iter().all(|&d| d <= 1.0 + 1e-9));
     }
 
+    /// What the calibrated display shows for encoded device values: through
+    /// the lookup tables, then the panel.
+    fn shown(panel: &(Mat3, f64, Xyz), profile: &DisplayProfile, encoded: [f64; 3]) -> Xyz {
+        measure(panel, std::array::from_fn(|c| {
+            let lut = &profile.mhc2.luts[c];
+            let at = encoded[c].clamp(0.0, 1.0) * (lut.len() - 1) as f64;
+            let i = (at as usize).min(lut.len() - 2);
+            lut[i] + (lut[i + 1] - lut[i]) * (at - i as f64)
+        }))
+    }
+
+    const COLORS: [[f64; 3]; 7] = [
+        [1.0, 1.0, 1.0], [0.5, 0.5, 0.5], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.8, 0.5, 0.3], [0.1, 0.2, 0.4],
+    ];
+
+    /// The two routes to the screen, each using only what it can read from
+    /// the profile file, must give the same light.
     #[test]
-    fn refining_reaches_the_target_whatever_windows_does() {
-        // Pretend Windows maps colors relative to white (not absolute): the
-        // chain after the matrix is some unknown Q.
+    fn same_light_with_acm_on_and_off() {
+        let panel = fake_panel();
+        let model = native(&panel);
+        let srgb = RgbSpace::srgb();
+        for white in [WhiteTarget::D65, WhiteTarget::Native] {
+            for tone in [TransferFunction::Srgb, TransferFunction::Gamma(2.2)] {
+                let space = DeviceSpace::new(&model, white).unwrap();
+                let profile = calibrated_profile(&model, Targets { white, tone }, &space, "test".into());
+                let bytes = profile.to_bytes();
+                assert!(profile.mhc2.matrix == mhc2_matrix(&Mat3::IDENTITY));
+
+                // ACM on: Windows undoes the D50 adaptation and converts XYZ
+                // to the declared primaries and white.
+                let file = crate::color::icc::IccProfile::parse(&bytes).unwrap();
+                let [red, green, blue] = file.primaries().unwrap();
+                let windows = RgbSpace { name: "declared", red, green, blue, white: D65, transfer: TransferFunction::Srgb };
+                // ACM off: the app works in D50, with the stored colorants.
+                let tag = |sig: &[u8; 4]| {
+                    let entry = (0..).map(|i| 132 + 12 * i).find(|&o| &bytes[o..o + 4] == sig).unwrap();
+                    let at = u32::from_be_bytes(bytes[entry + 4..entry + 8].try_into().unwrap()) as usize + 8;
+                    std::array::from_fn::<f64, 3, _>(|k| {
+                        f64::from(i32::from_be_bytes(bytes[at + 4 * k..at + 4 * k + 4].try_into().unwrap())) / 65536.0
+                    })
+                };
+                let app = Mat3::from_columns(tag(b"rXYZ"), tag(b"gXYZ"), tag(b"bXYZ")).inverse().unwrap();
+                let d50 = Method::Bradford.matrix(D65.to_xyz(1.0), Xyz::new(0.9642, 1.0, 0.8249));
+
+                for color in COLORS {
+                    let xyz = srgb.rgb_to_xyz().apply(color.map(|v| srgb.transfer.decode(v)));
+                    let encode = |v: [f64; 3]| v.map(|v| srgb.transfer.encode(v));
+                    let on = shown(&panel, &profile, encode(windows.xyz_to_rgb().apply(xyz)));
+                    let off = shown(&panel, &profile, encode(app.apply(d50.apply(xyz))));
+                    for (a, b) in on.to_array().iter().zip(off.to_array()) {
+                        assert!((a - b).abs() < 0.001 * on.y.max(1.0), "{white:?} {tone:?} {color:?}: {on:?} vs {off:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_calibrated_space_shows_srgb_colors_right() {
+        let panel = fake_panel();
+        let model = native(&panel);
+        let target = target_matrix(&model, WhiteTarget::D65);
+        let srgb = RgbSpace::srgb();
+        let targets = Targets { white: WhiteTarget::D65, tone: TransferFunction::Srgb };
+        let space = DeviceSpace::new(&model, targets.white).unwrap();
+        let profile = calibrated_profile(&model, targets, &space, "test".into());
+        for color in COLORS {
+            let linear = color.map(|v| srgb.transfer.decode(v));
+            let device = space.declared.inverse().unwrap().apply(srgb.rgb_to_xyz().apply(linear));
+            let got = sub(shown(&panel, &profile, device.map(|v| srgb.transfer.encode(v))), model.black);
+            let want = Xyz::from_array(target.apply(linear));
+            assert!((got.y - want.y).abs() < 0.01 * want.y + 0.05, "{color:?}: {got:?} vs {want:?}");
+            let (g, w) = (got.xy().unwrap(), want.xy().unwrap());
+            assert!((g.x - w.x).abs() < 0.002 && (g.y - w.y).abs() < 0.002, "{color:?}: {g:?} vs {w:?}");
+        }
+    }
+
+    #[test]
+    fn refining_reaches_the_target_whatever_the_display_does() {
         let model = native(&fake_panel());
         let target = target_matrix(&model, WhiteTarget::D65);
         let s = RgbSpace::srgb().rgb_to_xyz();
-        let q = scale(Method::Bradford.matrix(D65.to_xyz(1.0), model.white().scaled(1.0 / model.white().y)), 150.0);
-        let x0 = initial_matrix(&model, &target);
-        let measured = q * x0 * s;
-        let x1 = refine_matrix(&x0, &measured, &target).unwrap();
-        let after = q * x1 * s;
+        let first = DeviceSpace::new(&model, WhiteTarget::D65).unwrap();
+        // The channels' light with the gains on, plus something unexpected.
+        let odd = Mat3([[1.01, 0.01, 0.0], [0.0, 0.99, 0.01], [0.005, 0.0, 1.02]]);
+        let light = |d: &DeviceSpace| odd * model.matrix() * Mat3::diagonal(d.gains);
+        let refined = first.refine(&light(&first), &target).unwrap();
+        let after = light(&refined) * refined.declared.inverse().unwrap() * s;
+        // Right colors; overall brightness may differ a little, since the
+        // strongest channel always runs at full.
+        let k = after.0[1][1] / target.0[1][1];
+        assert!((k - 1.0).abs() < 0.05, "{k}");
         for (a, b) in after.0.iter().flatten().zip(target.0.iter().flatten()) {
-            assert!((a - b).abs() < 1e-9);
+            assert!((a / k - b).abs() < 1e-6, "{after:?}");
+        }
+        let response = first.response_from_srgb(&(light(&first) * first.declared.inverse().unwrap() * s));
+        for (a, b) in response.0.iter().flatten().zip(light(&first).0.iter().flatten()) {
+            assert!((a - b).abs() < 1e-6);
         }
     }
 
@@ -480,38 +604,35 @@ mod tests {
         // primaries, as measured on a real panel.
         let model = native(&fake_panel());
         let target = target_matrix(&model, WhiteTarget::D65);
-        let n = model.matrix();
-        let uneven = n * Mat3::diagonal([0.985, 1.002, 1.008]) * n.inverse().unwrap();
-        let s = RgbSpace::srgb().rgb_to_xyz();
-        let q = Mat3::diagonal([model.white().y; 3]);
-        let white_of = |m: &Mat3| Xyz::from_array((uneven * q * *m * s).apply([1.0; 3]));
+        let light = |d: &DeviceSpace| model.matrix() * Mat3::diagonal(d.gains);
+        let uneven = [0.985, 1.002, 1.008];
+        let white_of = |d: &DeviceSpace| {
+            let drive: [f64; 3] = std::array::from_fn(|c| d.gains[c] * uneven[c]);
+            Xyz::from_array(model.matrix().apply(drive))
+        };
 
-        let first = initial_matrix(&model, &target);
-        let primaries = q * first * s;
-        let sum = Xyz::from_array(primaries.apply([1.0; 3]));
+        let first = DeviceSpace::new(&model, WhiteTarget::D65).unwrap();
+        let sum = Xyz::from_array(light(&first).apply([1.0; 3]));
         let (balanced, gains) = balance_target(&model, &target, sum, white_of(&first)).unwrap();
         assert!((gains[0] - 1.0 / 0.985).abs() < 1e-6, "{gains:?}");
-        let refined = refine_matrix(&first, &primaries, &balanced).unwrap();
+        let refined = first.refine(&light(&first), &balanced).unwrap();
 
         let before = white_of(&first).xy().unwrap();
         let after = white_of(&refined).xy().unwrap();
         assert!((before.x - D65.x).abs() > 0.001);
         assert!((after.x - D65.x).abs() < 1e-6 && (after.y - D65.y).abs() < 1e-6, "{after:?}");
-
-        let fitted = fit_white_in_range(&model, &refined);
-        let drive = n.inverse().unwrap().apply((q * fitted * s).apply([1.0; 3]));
-        assert!(drive.iter().all(|&d| d <= 1.0 + 1e-9), "{drive:?}");
+        assert!(refined.gains.iter().all(|&g| g <= 1.0 + 1e-9));
     }
 
     #[test]
     fn the_calibrated_profile_reads_back() {
         let model = native(&fake_panel());
         let targets = Targets { white: WhiteTarget::D65, tone: TransferFunction::Srgb };
-        let m = initial_matrix(&model, &target_matrix(&model, targets.white));
-        let bytes = calibrated_profile(&model, targets, &m, "test".into()).to_bytes();
+        let space = DeviceSpace::new(&model, targets.white).unwrap();
+        let bytes = calibrated_profile(&model, targets, &space, "test".into()).to_bytes();
         let back = crate::color::icc::IccProfile::parse(&bytes).unwrap();
         let p3 = RgbSpace::display_p3();
-        assert!((back.red.unwrap().x - p3.red.x).abs() < 1e-4);
+        assert!((back.red.unwrap().x - p3.red.x).abs() < 0.002);
         assert_eq!(back.mhc2.unwrap().lut_size, LUT_SIZE as u32);
         assert!(crate::color::icc::IccProfile::parse(&passthrough_profile().to_bytes()).is_ok());
     }

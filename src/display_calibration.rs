@@ -28,7 +28,7 @@ use crate::color::mhc2_calibration::{self as cal, NativeMeasurements, NativeMode
 use crate::color::mhc2_hdr::{self as hdr, HdrMeasurements, HdrModel};
 use crate::color::patch_color::PatchColor;
 use crate::color::temperature::D65;
-use crate::color::white_balance::WhiteBalance;
+use crate::color::white_balance::{HdrLevel, WhiteBalance};
 use crate::color::xyz::{Xy, Xyz};
 use crate::explain::accuracy::{self, SpaceResult, TestSpace};
 use crate::platform::{self, ColorMode, DisplayInfo};
@@ -79,8 +79,8 @@ pub struct Batch {
 pub struct Steps {
     /// Don't measure the "before" accuracy.
     pub skip_baseline: bool,
-    /// Let the user adjust white and brightness on the monitor first (SDR,
-    /// D65 target).
+    /// Let the user adjust white and brightness on the display first (when
+    /// aiming for D65, as HDR always does).
     pub adjust_white: bool,
     /// The brightness to aim for in that step, in cd/m². It guides the user;
     /// the profile itself doesn't change the display's brightness.
@@ -119,6 +119,8 @@ pub struct Flow {
     white_now: Option<WhiteBalance>,
     /// The user is done adjusting white.
     white_done: bool,
+    /// In HDR, measured / requested light while the user adjusts.
+    hdr_level: Option<HdrLevel>,
     baseline: Option<SpaceResult>,
     /// sRGB accuracy through the finished profile.
     after: Option<SpaceResult>,
@@ -149,8 +151,8 @@ impl Flow {
     pub fn start(display: &DisplayInfo, targets: Targets, steps: Steps) -> Result<(Flow, Batch), String> {
         let hdr = display.mode == ColorMode::Hdr;
         let steps = Steps {
-            // Aiming for the panel's own white, or in HDR, there is nothing to aim the sliders at.
-            adjust_white: steps.adjust_white && !hdr && targets.white == WhiteTarget::D65,
+            // Aiming for the panel's own white, there is nothing to aim the sliders at.
+            adjust_white: steps.adjust_white && (hdr || targets.white == WhiteTarget::D65),
             ..steps
         };
         let sdr_white = display.sdr_white_nits.unwrap_or(0.0);
@@ -189,6 +191,7 @@ impl Flow {
             white_start: None,
             white_now: None,
             white_done: false,
+            hdr_level: None,
             baseline: None,
             after: None,
             model: None,
@@ -393,6 +396,17 @@ impl Flow {
         self.white_now.as_ref().filter(|_| self.phase == Phase::WhiteAdjust)
     }
 
+    /// In HDR, how the display's level compares with what is asked for, while
+    /// the user adjusts it.
+    pub fn hdr_level(&self) -> Option<HdrLevel> {
+        self.hdr_level.filter(|_| self.phase == Phase::WhiteAdjust)
+    }
+
+    /// What the control for the brightness of ordinary apps is called.
+    pub fn brightness_slider(&self) -> &'static str {
+        if self.hdr { "SDR content brightness" } else { "brightness" }
+    }
+
     /// The user is done adjusting white: continue after the next reading.
     pub fn finish_white_adjustment(&mut self) {
         self.white_done = true;
@@ -421,6 +435,14 @@ impl Flow {
                     w.white.y
                 );
             }
+        }
+        if let Some(HdrLevel(level)) = self.hdr_level {
+            let _ = writeln!(
+                self.report,
+                "  HDR level {:.0}% of what is asked for; Windows' SDR white is now set to {:.0} cd/m²",
+                level * 100.0,
+                self.sdr_white
+            );
         }
     }
 
@@ -532,14 +554,66 @@ impl Flow {
         );
         let name = self.pass_name.clone();
         self.install_as_default(&name, &pass)?;
-        self.phase = Phase::Native;
+        if !self.steps.adjust_white {
+            self.phase = Phase::Native;
+            return Ok(self.hdr_native_batch());
+        }
+        self.phase = Phase::WhiteStart;
+        let mut patches = self.wide_patches();
+        patches.extend(self.hdr_adjust_patches());
+        Ok(Batch {
+            title: "Adjust white and brightness: measuring the starting point",
+            patches,
+            settle_first: PROFILE_SETTLE,
+            wait_for: None,
+        })
+    }
+
+    /// The BT.2020 primaries, which the display clips to its own.
+    fn wide_patches(&self) -> Vec<(String, PatchColor)> {
+        ["BT.2020 red", "BT.2020 green", "BT.2020 blue"]
+            .iter()
+            .zip(hdr::wide_inputs())
+            .map(|(name, c)| ((*name).to_owned(), self.nits(c)))
+            .collect()
+    }
+
+    /// A gray of known absolute luminance, for the display's HDR level, and
+    /// the white of ordinary apps.
+    fn hdr_adjust_patches(&self) -> Vec<(String, PatchColor)> {
+        let w = hdr::REFERENCE_WHITE;
+        vec![
+            (format!("HDR gray {w:.0} cd/m²"), self.nits([w; 3])),
+            ("SDR white".to_owned(), PatchColor::Untagged8([255; 3])),
+        ]
+    }
+
+    /// Take in one reading of each of [`Flow::hdr_adjust_patches`].
+    fn judge_hdr_white(&mut self, gray: Xyz, white: Xyz) -> Result<WhiteBalance, String> {
+        self.hdr_level = Some(HdrLevel(gray.y / hdr::REFERENCE_WHITE));
+        // The user may have moved SDR content brightness, which absolute
+        // patches are relative to.
+        if let Some(nits) = platform::display_named(&self.device).and_then(|d| d.sdr_white_nits).filter(|n| *n > 0.0) {
+            self.sdr_white = nits;
+        }
+        self.judge_white(white)
+    }
+
+    fn hdr_adjust_batch(&self) -> Batch {
+        Batch {
+            title: "Adjust white and brightness on the display",
+            patches: self.hdr_adjust_patches(),
+            settle_first: Duration::ZERO,
+            wait_for: None,
+        }
+    }
+
+    fn hdr_native_batch(&self) -> Batch {
         let mut patches = vec![("black".to_owned(), self.nits([0.0; 3]))];
         patches.extend(self.ladder_patches());
         patches.extend(self.reference_patches());
-        for (name, c) in ["BT.2020 red", "BT.2020 green", "BT.2020 blue"].iter().zip(hdr::wide_inputs()) {
-            patches.push(((*name).to_owned(), self.nits(c)));
-        }
-        Ok(Batch { title: "Measuring the bare panel (HDR)", patches, settle_first: PROFILE_SETTLE, wait_for: None })
+        patches.extend(self.wide_patches());
+        Batch { title: "Measuring the bare panel (HDR)", patches, settle_first: PROFILE_SETTLE, wait_for: None }
     }
 
     fn advance_hdr(&mut self, readings: &[Xyz]) -> Result<Option<Batch>, String> {
@@ -636,7 +710,24 @@ impl Flow {
                 self.after = Some(after);
                 Ok(None)
             }
-            Phase::WhiteStart | Phase::WhiteAdjust => Err("the white adjustment is for SDR only".into()),
+            Phase::WhiteStart => {
+                let [r, g, b, gray, white] = readings else { return Err("expected 5 readings".into()) };
+                self.white_primaries = Some([*r, *g, *b]);
+                self.white_start = Some(self.judge_hdr_white(*gray, *white)?);
+                self.phase = Phase::WhiteAdjust;
+                Ok(Some(self.hdr_adjust_batch()))
+            }
+            Phase::WhiteAdjust => {
+                let &[gray, white] = readings else { return Err("expected 2 readings".into()) };
+                self.judge_hdr_white(gray, white)?;
+                if !self.white_done {
+                    return Ok(Some(self.hdr_adjust_batch()));
+                }
+                self.report_white_adjustment();
+                self.phase = Phase::Native;
+                platform::refresh_gamma_ramp(&self.device)?;
+                Ok(Some(self.hdr_native_batch()))
+            }
             Phase::Done => Ok(None),
         }
     }

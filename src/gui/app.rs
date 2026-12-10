@@ -400,6 +400,8 @@ Cancelled: the previous profile is the default again.", flow.report()));
         let Some(flow) = self.display_cal.as_mut() else { return };
         match flow.advance(&results) {
             Ok(Some(batch)) => {
+                // SDR content brightness may have changed, and scRGB patches scale with it.
+                self.patch.refresh_display_soon();
                 let wait = batch.wait_for.clone();
                 self.start_run(RunKind::Calibrate, batch.patches, batch.settle_first, mode);
                 if let Some(run) = self.check.as_mut() {

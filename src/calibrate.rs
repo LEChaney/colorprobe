@@ -12,6 +12,7 @@ use colorprobe::color::mhc2_calibration::Targets;
 use colorprobe::color::white_balance::WhiteBalance;
 use colorprobe::display_calibration::{self, Flow, Steps};
 use colorprobe::gui::patch_protocol::Command;
+use colorprobe::platform;
 
 use crate::display_test::Runner;
 
@@ -35,14 +36,23 @@ pub fn run(ccss: Option<&Path>, targets: Targets, steps: Steps, only: Option<&st
     let result = loop {
         if let Some(balance) = flow.white_balance() {
             let typed = typed.get_or_insert_with(|| {
+                if flow.hdr_level().is_some() {
+                    eprintln!(
+                        "\nIn this order:\n\
+                         1. Display brightness (a laptop's usual brightness slider), until HDR shows 100%.\n\
+                         2. The monitor's red, green and blue sliders, if it has them in HDR mode.\n\
+                         3. SDR content brightness, in Settings > System > Display > HDR."
+                    );
+                } else {
+                    eprintln!("\nAdjust white with the monitor's red, green and blue sliders (and set brightness).");
+                }
                 eprintln!(
-                    "\nAdjust white with the monitor's red, green and blue sliders (and set brightness).\n\
-                     Press Enter here when you are done, or type q and Enter to cancel.\n\
+                    "Press Enter here when you are done, or type q and Enter to cancel.\n\
                      Don't change the monitor's settings after that.\n"
                 );
                 typed_line()
             });
-            eprintln!("{}", white_line(balance));
+            eprintln!("{}", white_line(&flow, balance));
             match typed.try_recv() {
                 Ok(line) if line.trim().eq_ignore_ascii_case("q") => break Err(anyhow::anyhow!("cancelled")),
                 Ok(_) => {
@@ -71,6 +81,8 @@ pub fn run(ccss: Option<&Path>, targets: Targets, steps: Steps, only: Option<&st
             }
         }
         std::thread::sleep(batch.settle_first);
+        // SDR content brightness may have changed, and scRGB patches scale with it.
+        runner.display = platform::display_named(&display.device_name).or(runner.display.take());
         let readings: Result<Vec<_>> =
             batch.patches.iter().map(|(label, color)| match flow.white_balance() {
                 Some(_) => runner.show_and_measure_quietly(*color),
@@ -106,12 +118,16 @@ fn typed_line() -> Receiver<String> {
 }
 
 /// One line of the live white readout.
-fn white_line(b: &WhiteBalance) -> String {
+fn white_line(flow: &Flow, b: &WhiteBalance) -> String {
     let xy = b.white.xy().map_or("—".into(), |xy| format!("{:.4}, {:.4}", xy.x, xy.y));
     let mut line = format!("  white {xy}  off by {:.4}  {:4.0} cd/m²   {}", b.delta_uv, b.white.y, b.summary());
-    if let Some(brightness) = b.brightness_summary() {
+    if let Some(brightness) = b.brightness_summary(flow.brightness_slider()) {
         line.push_str("; ");
         line.push_str(&brightness);
+    }
+    if let Some(level) = flow.hdr_level() {
+        line.push_str("; ");
+        line.push_str(&level.summary());
     }
     line
 }

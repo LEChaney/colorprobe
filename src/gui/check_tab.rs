@@ -82,7 +82,8 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
         );
     }
     let running = app.display_cal.is_some();
-    ui.add_enabled_ui(!running && app.check.is_none() && !hdr, |ui| {
+    let free = !running && app.check.is_none();
+    ui.add_enabled_ui(free && !hdr, |ui| {
         ui.horizontal(|ui| {
             ui.label("Tone:");
             let tone = &mut app.cal_targets.tone;
@@ -100,22 +101,26 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
             ui.selectable_value(white, WhiteTarget::Native, "panel's own")
                 .on_hover_text("Full brightness, colors adapted to the panel's white.");
         });
+    });
+    // HDR always aims for D65.
+    let d65 = hdr || app.cal_targets.white == WhiteTarget::D65;
+    ui.add_enabled_ui(free, |ui| {
         ui.checkbox(&mut app.cal_steps.skip_baseline, "Skip the \"before\" accuracy check");
         ui.add_enabled(
-            app.cal_targets.white == WhiteTarget::D65,
-            egui::Checkbox::new(&mut app.cal_steps.adjust_white, "Adjust white and brightness with the monitor's own sliders first"),
+            d65,
+            egui::Checkbox::new(&mut app.cal_steps.adjust_white, "Adjust white and brightness with the display's own sliders first"),
         )
         .on_hover_text(
             "For monitors with red, green and blue gain sliders. A live readout shows which one to move. \
              The less white the profile has to correct, the more of the signal's levels are left for \
              smooth gradients. Not needed if white is already close to D65.",
         );
-        if app.cal_steps.adjust_white && app.cal_targets.white == WhiteTarget::D65 {
+        if app.cal_steps.adjust_white && d65 {
             ui.horizontal(|ui| {
                 const COMMON_NITS: f64 = 120.0;
                 let target = &mut app.cal_steps.target_nits;
                 let mut wanted = target.is_some();
-                if ui.checkbox(&mut wanted, "Aim for a brightness of").changed() {
+                if ui.checkbox(&mut wanted, if hdr { "Aim for an SDR white of" } else { "Aim for a brightness of" }).changed() {
                     *target = wanted.then_some(COMMON_NITS);
                 }
                 let mut nits = target.unwrap_or(COMMON_NITS);
@@ -169,20 +174,36 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
 fn white_adjustment(app: &mut App, ui: &mut Ui) {
     use crate::color::white_balance::Advice;
 
-    let Some(balance) = app.display_cal.as_ref().and_then(|f| f.white_balance()).copied() else { return };
+    let Some(flow) = app.display_cal.as_ref() else { return };
+    let Some(balance) = flow.white_balance().copied() else { return };
+    let (hdr_level, slider) = (flow.hdr_level(), flow.brightness_slider());
     let good = Color32::from_rgb(40, 160, 60);
     let work = Color32::from_rgb(230, 160, 40);
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.heading("Adjust white and brightness on the monitor");
-        ui.label(
-            "Use the red, green and blue gain sliders in the monitor's menu or its software. Make one small \
-             change, then wait for the readout to follow (a second or two). Set brightness here too. Lowering a \
-             channel dims white a little, so raise the brightness if you need it back.",
-        );
-        ui.add_space(4.0);
+        ui.heading("Adjust white and brightness on the display");
+        if let Some(level) = hdr_level {
+            ui.label(
+                "1. Display brightness: a laptop's usual brightness slider, or the monitor's own setting. HDR asks \
+                 for exact amounts of light, so this should reach 100%; often that means the maximum.\n\
+                 2. Red, green and blue gain, if your monitor has them in HDR mode. Built-in screens don't: skip \
+                 this, and the profile corrects white.\n\
+                 3. SDR content brightness, in Settings → System → Display → HDR: how bright ordinary apps are. \
+                 You can also change this one after calibrating.",
+            );
+            ui.add_space(4.0);
+            let color = if level.on_target() { good } else { work };
+            ui.label(RichText::new(level.summary()).size(22.0).strong().color(color));
+        } else {
+            ui.label(
+                "Use the red, green and blue gain sliders in the monitor's menu or its software. Make one small \
+                 change, then wait for the readout to follow (a second or two). Set brightness here too. Lowering a \
+                 channel dims white a little, so raise the brightness if you need it back.",
+            );
+            ui.add_space(4.0);
+        }
         let color = if balance.close_enough() { good } else { work };
         ui.label(RichText::new(balance.summary()).size(22.0).strong().color(color));
-        if let Some(brightness) = balance.brightness_summary() {
+        if let Some(brightness) = balance.brightness_summary(slider) {
             let color = if balance.brightness_error().is_none() { good } else { work };
             ui.label(RichText::new(brightness).size(22.0).strong().color(color));
         }
@@ -216,7 +237,12 @@ fn white_adjustment(app: &mut App, ui: &mut Ui) {
         {
             flow.finish_white_adjustment();
         }
-        ui.small("Don't change the monitor's settings after this: the profile only fits the settings it was made with.");
+        ui.small(if hdr_level.is_some() {
+            "Leave display brightness and the monitor's settings alone after this: the profile only fits the \
+             settings it was made with."
+        } else {
+            "Don't change the monitor's settings after this: the profile only fits the settings it was made with."
+        });
     });
 }
 

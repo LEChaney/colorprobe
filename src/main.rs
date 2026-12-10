@@ -160,8 +160,9 @@ enum Command {
         /// Skip the "before" accuracy check.
         #[arg(long)]
         skip_baseline: bool,
-        /// First adjust white with the monitor's own RGB sliders, guided by
-        /// a live readout; press Enter to go on (SDR, D65 only).
+        /// First adjust white and brightness with the display's own sliders,
+        /// guided by a live readout; press Enter to go on (SDR with a D65
+        /// white, or HDR).
         #[arg(long)]
         adjust_white: bool,
         /// Brightness to aim for while adjusting white, in cd/m², e.g. 120.

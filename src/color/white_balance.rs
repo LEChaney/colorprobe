@@ -73,13 +73,14 @@ impl WhiteBalance {
         self.close_enough() && self.brightness_error().is_none()
     }
 
-    /// What to do about brightness, such as "raise brightness (112 of 120 cd/m²)".
-    pub fn brightness_summary(&self) -> Option<String> {
+    /// What to do about brightness, such as "raise brightness (112 of 120
+    /// cd/m²)". `slider` is what the control is called.
+    pub fn brightness_summary(&self, slider: &str) -> Option<String> {
         let target = self.target_nits?;
         let move_it = match self.brightness_error() {
-            None => "brightness is on target",
-            Some(e) if e < 0.0 => "raise brightness",
-            Some(_) => "lower brightness",
+            None => format!("{slider} is on target"),
+            Some(e) if e < 0.0 => format!("raise {slider}"),
+            Some(_) => format!("lower {slider}"),
         };
         Some(format!("{move_it} ({:.0} of {target:.0} cd/m²)", self.white.y))
     }
@@ -113,6 +114,35 @@ impl WhiteBalance {
             })
             .collect();
         if moves.is_empty() { "almost there: only tiny changes left".into() } else { moves.join(", ") }
+    }
+}
+
+/// How much light a display in HDR gives, as a share of what is asked for.
+///
+/// HDR signals ask for absolute luminance, so this should be 1. A laptop's
+/// brightness slider scales it, as does the brightness setting of some
+/// monitors. SDR content brightness doesn't: it only changes what Windows
+/// asks for when it shows ordinary apps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HdrLevel(pub f64);
+
+impl HdrLevel {
+    /// Within this fraction of 1 there is nothing to adjust.
+    const TOLERANCE: f64 = 0.03;
+
+    pub fn on_target(self) -> bool {
+        (self.0 - 1.0).abs() <= HdrLevel::TOLERANCE
+    }
+
+    pub fn summary(self) -> String {
+        let percent = format!("HDR shows {:.0}% of the light it is asked for", self.0 * 100.0);
+        if self.on_target() {
+            format!("display brightness is right ({percent})")
+        } else if self.0 < 1.0 {
+            format!("raise display brightness, unless it is at maximum ({percent})")
+        } else {
+            format!("lower display brightness ({percent})")
+        }
     }
 }
 
@@ -159,11 +189,18 @@ mod tests {
     }
 
     #[test]
+    fn hdr_level_says_which_way_to_go() {
+        assert!(HdrLevel(0.98).on_target());
+        assert!(HdrLevel(0.6).summary().starts_with("raise display brightness"));
+        assert!(HdrLevel(1.2).summary().starts_with("lower display brightness"));
+    }
+
+    #[test]
     fn guides_brightness_to_its_target() {
         let (p, white) = panel([0.8; 3]); // 80 cd/m²
         let at = |target| WhiteBalance::new(&p, white, D65, Some(target)).unwrap();
-        assert_eq!(at(100.0).brightness_summary().unwrap(), "raise brightness (80 of 100 cd/m²)");
-        assert_eq!(at(60.0).brightness_summary().unwrap(), "lower brightness (80 of 60 cd/m²)");
+        assert_eq!(at(100.0).brightness_summary("brightness").unwrap(), "raise brightness (80 of 100 cd/m²)");
+        assert_eq!(at(60.0).brightness_summary("brightness").unwrap(), "lower brightness (80 of 60 cd/m²)");
         assert!(!at(100.0).done() && at(81.0).done());
     }
 }

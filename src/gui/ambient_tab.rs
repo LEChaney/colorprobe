@@ -2,9 +2,12 @@
 
 use egui::{Color32, RichText, Ui};
 
+use crate::color::paint::LightPaint;
+use crate::color::rgb_space::RgbSpace;
 use crate::color::temperature;
 use crate::explain::ambient;
 use crate::explain::reading::{Context, Insight};
+use crate::color::xyz::Xyz;
 use crate::session::Measurement;
 
 use super::app::{App, Purpose};
@@ -19,6 +22,11 @@ pub struct AmbientState {
     pub continuous: bool,
     /// Oldest first.
     readings: Vec<AmbientReading>,
+    /// The reading that counts as the brightest light when painting.
+    /// `None` = each reading is its own full light.
+    full_light: Option<Xyz>,
+    /// Paint the full light as neutral white.
+    white_balanced: bool,
 }
 
 struct AmbientReading {
@@ -44,6 +52,11 @@ impl AmbientState {
         if self.readings.len() > HISTORY {
             self.readings.remove(0);
         }
+    }
+
+    /// The light that counts as the brightest when painting `light`.
+    fn full_light_for(&self, light: Xyz) -> Xyz {
+        self.full_light.unwrap_or(light)
     }
 }
 
@@ -110,13 +123,118 @@ fn results(app: &mut App, ui: &mut Ui) {
         }
     }
 
+    ui.separator();
+    paint_section(&mut app.ambient, ui);
+
     ui.add_space(8.0);
     ui.collapsing("Earlier readings", |ui| history(&mut app.ambient, ui));
 }
 
+/// The last reading's light as paint for a multiply layer.
+fn paint_section(state: &mut AmbientState, ui: &mut Ui) {
+    let Some(light) = state.readings.last().map(|r| r.measurement.xyz) else { return };
+    ui.heading("Paint with this light");
+    ui.label("The color for a multiply layer, to light a matte material that faces the same way as the dome.");
+    ui.horizontal(|ui| {
+        if ui
+            .button("Use this reading as the full light")
+            .on_hover_text("Other readings are then painted relative to this one. Use it for the brightest surface.")
+            .clicked()
+        {
+            state.full_light = Some(light);
+        }
+        if let Some(full) = state.full_light {
+            ui.label(format!("Full light: {:.1} lux", full.y));
+            if ui.button("Clear").clicked() {
+                state.full_light = None;
+                state.white_balanced = false;
+            }
+        }
+        ui.add_enabled(
+            state.full_light.is_some(),
+            egui::Checkbox::new(&mut state.white_balanced, "White balance to it"),
+        )
+        .on_hover_text("The full light becomes neutral white, as your adapted eyes or a balanced camera see it.")
+        .on_disabled_hover_text("Choose a full light first.");
+    });
+    let full = state.full_light_for(light);
+    let srgb = LightPaint::new(RgbSpace::srgb(), light, full, state.white_balanced);
+    let wider = LightPaint::smallest_space(light, full, state.white_balanced);
+    let (Some(srgb), Some(wider)) = (srgb, wider) else {
+        ui.label("Too little light to paint with.");
+        return;
+    };
+
+    let warning = Color32::from_rgb(230, 160, 40);
+    if srgb.too_bright() {
+        ui.colored_label(
+            warning,
+            "Brighter than the full light, so the color is clipped. Use this reading as the full light instead.",
+        );
+    }
+    egui::Grid::new("light_paint").num_columns(5).show(ui, |ui| {
+        if !srgb.in_gamut() {
+            paint_rows(ui, &wider);
+        }
+        paint_rows(ui, &srgb);
+    });
+    if !srgb.in_gamut() {
+        ui.colored_label(
+            warning,
+            format!(
+                "This light is too colorful for sRGB. Use a {0} document for the {0} values; the sRGB ones are \
+                 clipped.",
+                wider.space.name
+            ),
+        );
+        if !wider.in_gamut() {
+            ui.colored_label(warning, "It is slightly outside that space too, so those values are clipped as well.");
+        }
+    }
+    ui.collapsing("How this works", |ui| {
+        for (heading, text) in ambient::PAINTING {
+            ui.strong(*heading);
+            ui.label(*text);
+            ui.add_space(4.0);
+        }
+    });
+}
+
+/// One row of 8-bit values and one of linear values, each with a copy button.
+fn paint_rows(ui: &mut Ui, paint: &LightPaint) {
+    let [r, g, b] = paint.encoded8();
+    let hex = format!("#{r:02X}{g:02X}{b:02X}");
+    let name = paint.space.name;
+    swatch(ui, paint);
+    ui.strong(name);
+    ui.monospace(format!("{r}, {g}, {b}"));
+    ui.monospace(&hex);
+    if ui.button("Copy hex").clicked() {
+        ui.ctx().copy_text(hex);
+    }
+    ui.end_row();
+
+    let [r, g, b] = paint.linear();
+    let linear = format!("{r:.4}, {g:.4}, {b:.4}");
+    ui.label("");
+    ui.strong(format!("Linear {name}"));
+    ui.monospace(&linear);
+    ui.label("");
+    if ui.button("Copy linear").clicked() {
+        ui.ctx().copy_text(linear);
+    }
+    ui.end_row();
+}
+
+/// A square of the paint's color. The app draws in sRGB, so wider colors are approximate.
+fn swatch(ui: &mut Ui, paint: &LightPaint) {
+    let [r, g, b] = paint.encoded8();
+    ui.label(RichText::new("■").size(24.0).color(Color32::from_rgb(r, g, b)));
+}
+
 fn history(state: &mut AmbientState, ui: &mut Ui) {
     egui::Grid::new("ambient_history").striped(true).show(ui, |ui| {
-        for h in ["Lux", "Color temperature", "White paper (cd/m²)"] {
+        for h in ["Lux", "Color temperature", "White paper (cd/m²)", "Paint (sRGB)"] {
             ui.strong(h);
         }
         ui.end_row();
@@ -125,6 +243,20 @@ fn history(state: &mut AmbientState, ui: &mut Ui) {
             ui.monospace(format!("{lux:.1}"));
             ui.label(r.kelvin.map_or("–".into(), |k| format!("{k:.0} K")));
             ui.monospace(format!("{:.0}", ambient::paper_white_nits(lux)));
+            let light = r.measurement.xyz;
+            match LightPaint::new(RgbSpace::srgb(), light, state.full_light_for(light), state.white_balanced) {
+                Some(paint) => {
+                    let [r, g, b] = paint.encoded8();
+                    let clipped = if paint.in_gamut() && !paint.too_bright() { "" } else { " (clipped)" };
+                    ui.horizontal(|ui| {
+                        swatch(ui, &paint);
+                        ui.monospace(format!("#{r:02X}{g:02X}{b:02X}{clipped}"));
+                    });
+                }
+                None => {
+                    ui.label("–");
+                }
+            }
             ui.end_row();
         }
     });

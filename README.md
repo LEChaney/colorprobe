@@ -55,7 +55,9 @@ Display Pro HL on Windows 11.
 * **Measure the room's light.** Swing the white diffuser dome over the sensor and
   the Room light tab shows illuminance in lux, the light's color temperature, how
   bright white paper looks in that light, and how much the light can raise your
-  screen's black. The paper brightness can become the calibration's target.
+  screen's black. The paper brightness can become the calibration's target. It also
+  gives the light's color in sRGB and linear sRGB (or a wider space if needed), to
+  paint on a multiply layer and light a matte material the same way.
 * **Understand the instrument.** The Sensor tab shows the raw sensor
   frequencies, the calibration matrix and this unit's factory-measured sensor
   curves next to the human eye's curves. The gap between the two is the reason

@@ -11,6 +11,7 @@ mod preset_test;
 mod web_test;
 
 use colorprobe::device::measure::MeasureSettings;
+use colorprobe::color::paint::LightPaint;
 use colorprobe::color::patch_color::PatchColor;
 use colorprobe::explain::{ambient, reading};
 use colorprobe::explain::topics;
@@ -348,6 +349,13 @@ fn measure_ambient(count: usize) -> Result<()> {
         println!("Reading {}: {:.1} lux   (XYZ {:.3} {:.3} {:.3})", i + 1, m.xyz.y, m.xyz.x, m.xyz.y, m.xyz.z);
         for insight in ambient::explain(&ctx, m.xyz) {
             println!("  {}: {}", insight.heading, insight.text);
+        }
+        if let Some(paint) = LightPaint::smallest_space(m.xyz, m.xyz, false) {
+            let ([r, g, b], [lr, lg, lb]) = (paint.encoded8(), paint.linear());
+            println!(
+                "  As paint for a multiply layer: {} {r}, {g}, {b} (linear {lr:.4}, {lg:.4}, {lb:.4})",
+                paint.space.name
+            );
         }
         println!();
     }

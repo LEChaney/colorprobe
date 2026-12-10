@@ -8,6 +8,7 @@
 //! * [`locus`] — the spectral locus and dominant wavelength.
 //! * [`difference`] — CIELAB and the CIEDE2000 color difference.
 //! * [`gamut`] — gamut triangle coverage.
+//! * [`paint`] — a light's color as paint for a multiply layer.
 //! * [`patch_color`] — what color is asked of the display, via 8-bit or scRGB.
 //! * [`ccss`] — reading display spectral sample files.
 //! * [`ccss_match`] — which correction file's spectra behave like this display.
@@ -32,6 +33,7 @@ pub mod matrix_shaper;
 pub mod mhc2_calibration;
 pub mod mhc2_hdr;
 pub mod observer;
+pub mod paint;
 pub mod patch_color;
 pub mod rgb_space;
 pub mod spectrum;

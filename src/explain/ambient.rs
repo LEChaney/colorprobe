@@ -104,6 +104,41 @@ fn light_color(ctx: &Context, xyz: Xyz) -> Insight {
     )
 }
 
+/// How to use the paint colors of [`crate::color::paint`] (heading, text).
+pub const PAINTING: &[(&str, &str)] = &[
+    (
+        "What the reading is",
+        "The dome collects light from the whole half sphere in front of it and counts light from the \
+         side less, by the cosine of its angle. A matte surface does the same, so this is the light a \
+         matte surface gets when it faces the same way as the dome, in the same place.",
+    ),
+    (
+        "How to paint with it",
+        "Fill a multiply layer with this color over the material's own color, painted as it looks in \
+         neutral white light. In an ordinary sRGB document use the sRGB values. In a linear document \
+         (gamma 1.0) type the linear ones. The two give nearly the same picture, but ordinary \
+         documents come out slightly too light in the darkest tones.",
+    ),
+    (
+        "Several surfaces",
+        "Turn the dome to face the way each surface faces. Measure the brightest one first and make it \
+         the full light; the others then come out darker and tinted in the right proportion. Without a \
+         full light, each reading is scaled to be as bright as paint allows, so only its color counts.",
+    ),
+    (
+        "White balance",
+        "Off: the light keeps its color, as a daylight-balanced camera would record it. On: the full \
+         light counts as white, as it looks once your eyes have adapted, and other light is tinted \
+         relative to it. In a warm lit room, light from a window then turns blue.",
+    ),
+    (
+        "What it leaves out",
+        "Highlights and reflections, which depend on where you look from, and light that shines \
+         through skin or leaves. Lamps with uneven spectra can also shift some materials' colors in a \
+         way three channels can't predict.",
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -102,6 +102,7 @@ Then:
 5. Under **Spectral correction**, pick the CCSS file that matches your
    display's technology (files DisplayCAL already downloaded are listed). Note
    how much the white point moves: that is the error a wrong choice causes.
+   The app asks you to confirm the choice before the first reading.
 
 ### Command line
 

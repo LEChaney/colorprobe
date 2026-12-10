@@ -9,7 +9,7 @@ use crate::platform::{ColorMode, DisplayInfo};
 use crate::explain::reading::{Insight, Tone};
 use crate::session::UnlockPolicy;
 
-use super::app::{App, DeviceState, Purpose};
+use super::app::{App, DeviceState};
 use super::diagram::{self, DiagramContent, Marker};
 use super::patch::{PRESETS_8BIT, PRESETS_WIDE};
 
@@ -44,8 +44,7 @@ fn controls(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         let can = app.is_ready() && !app.is_measuring() && app.check.is_none();
         if ui.add_enabled(can, egui::Button::new(RichText::new("Measure").strong())).clicked() {
-            let requested = app.current_request();
-            app.measure(Purpose::Probe { requested });
+            app.request_probe();
         }
         ui.checkbox(&mut app.continuous, "Continuous");
     });

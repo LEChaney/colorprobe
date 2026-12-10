@@ -109,6 +109,8 @@ pub struct CheckRun {
 /// A measurement run waiting for the user to confirm the spectral correction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingRun {
+    /// A single reading on the Probe page.
+    Probe,
     DisplayCheck,
     AccuracyTest,
     ProfileComparison,
@@ -120,6 +122,9 @@ pub enum PendingRun {
 pub struct App {
     /// Shown as a dialog: confirm the spectral correction, then start.
     pub pending_run: Option<PendingRun>,
+    /// The user confirmed the correction for Probe page readings. Reset when
+    /// the instrument reconnects, since that goes back to the generic one.
+    probe_correction_confirmed: bool,
     worker: Worker,
     pub explain: reading::Context,
     pub reference_spaces: Vec<(RgbSpace, Color32)>,
@@ -275,6 +280,7 @@ impl App {
             web,
             tour,
             pending_run: None,
+            probe_correction_confirmed: false,
             screenshot_status: Default::default(),
             info: None,
         }
@@ -647,8 +653,23 @@ Cancelled: the previous profile is the default again.", flow.report()));
         }
     }
 
+    /// Take one reading for the Probe page. The first one asks the user to
+    /// confirm the spectral correction; later ones start right away.
+    pub fn request_probe(&mut self) {
+        if self.probe_correction_confirmed {
+            let requested = self.current_request();
+            self.measure(Purpose::Probe { requested });
+        } else if self.pending_run.is_none() {
+            self.request_run(PendingRun::Probe);
+        }
+    }
+
     fn start_pending(&mut self, run: PendingRun) {
         match run {
+            PendingRun::Probe => {
+                self.probe_correction_confirmed = true;
+                self.request_probe();
+            }
             PendingRun::DisplayCheck => self.start_display_check(),
             PendingRun::AccuracyTest => self.start_accuracy_test(),
             PendingRun::ProfileComparison => self.start_profile_comparison(),
@@ -669,13 +690,22 @@ Cancelled: the previous profile is the default again.", flow.report()));
         let mut cancel = false;
         egui::Modal::new(egui::Id::unique("confirm_correction")).show(ctx, |ui| {
             ui.set_max_width(460.0);
-            ui.heading("Spectral correction for this run");
+            ui.heading(if run == PendingRun::Probe {
+                "Spectral correction for your readings"
+            } else {
+                "Spectral correction for this run"
+            });
             ui.label(
                 "The right correction depends on the screen the sensor is on. Check it matches \
                  this screen before measuring.",
             );
             ui.add_space(6.0);
             ui.label(egui::RichText::new(format!("In use: {}", self.calibration_label())).strong());
+            if run == PendingRun::Probe {
+                ui.small(
+                    "Asked once, before the first reading. If you move the sensor to another screen,                      change it under \"3. Spectral correction\" on the Probe page.",
+                );
+            }
             if !self.has_spectral_correction() {
                 ui.colored_label(
                     egui::Color32::from_rgb(230, 160, 40),
@@ -687,7 +717,12 @@ Cancelled: the previous profile is the default again.", flow.report()));
             super::probe_tab::calibration_picker(self, ui);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let label = if self.has_spectral_correction() { "Run" } else { "Run without a correction" };
+                let label = match (run, self.has_spectral_correction()) {
+                    (PendingRun::Probe, true) => "Measure",
+                    (PendingRun::Probe, false) => "Measure without a correction",
+                    (_, true) => "Run",
+                    (_, false) => "Run without a correction",
+                };
                 if ui.add_enabled(self.is_ready(), egui::Button::new(egui::RichText::new(label).strong())).clicked() {
                     start = true;
                 }
@@ -701,6 +736,10 @@ Cancelled: the previous profile is the default again.", flow.report()));
             self.start_pending(run);
         } else if cancel {
             self.pending_run = None;
+            if run == PendingRun::Probe {
+                // Otherwise continuous mode would ask again right away.
+                self.continuous = false;
+            }
         }
     }
 
@@ -720,6 +759,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
                 Event::Busy(msg) => self.device = DeviceState::Busy(msg),
                 Event::Connected { identity, curves } => {
                     self.device = DeviceState::Ready { identity, curves };
+                    self.probe_correction_confirmed = false;
                 }
                 Event::Locked { identity } => self.device = DeviceState::Locked(identity),
                 Event::CalibrationChanged(c) => self.calibration = Some(c),
@@ -944,9 +984,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
                 }
             }
         } else if self.continuous && self.pending.is_none() && self.is_ready() {
-            self.measure(Purpose::Probe {
-                requested: self.current_request(),
-            });
+            self.request_probe();
         }
     }
 

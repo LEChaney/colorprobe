@@ -120,6 +120,8 @@ pub struct Flow {
     /// The user is done adjusting white.
     white_done: bool,
     baseline: Option<SpaceResult>,
+    /// sRGB accuracy through the finished profile.
+    after: Option<SpaceResult>,
     model: Option<NativeModel>,
     first: Option<Mat3>,
     target: Option<Mat3>,
@@ -188,6 +190,7 @@ impl Flow {
             white_now: None,
             white_done: false,
             baseline: None,
+            after: None,
             model: None,
             first: None,
             target: None,
@@ -323,6 +326,7 @@ impl Flow {
                 let grays: Vec<(f64, Xyz)> =
                     GRAYS.iter().zip(&readings[n..]).map(|(&l, &xyz)| (f64::from(l) / 255.0, xyz)).collect();
                 self.finish(&after, &grays);
+                self.after = Some(after);
                 Ok(None)
             }
             Phase::Done => Ok(None),
@@ -371,6 +375,11 @@ impl Flow {
     /// The final profile's file, kept in `./calibrations`.
     pub fn final_profile_path(&self) -> Option<PathBuf> {
         save_path(&self.final_name).ok()
+    }
+
+    /// sRGB accuracy measured through the new profile, once the run is done.
+    pub fn accuracy_after(&self) -> Option<&SpaceResult> {
+        self.after.as_ref()
     }
 
     /// The state of white while the user adjusts it on the monitor; `None`
@@ -619,6 +628,7 @@ impl Flow {
                 let grays: Vec<(f64, Xyz)> = hdr::LADDER.iter().copied().zip(readings[n..n + n_ladder].iter().copied()).collect();
                 let colors = &readings[n + n_ladder..n + n_ladder + 3];
                 self.finish_hdr(&after, &grays, colors);
+                self.after = Some(after);
                 Ok(None)
             }
             Phase::WhiteStart | Phase::WhiteAdjust => Err("the white adjustment is for SDR only".into()),

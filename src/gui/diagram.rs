@@ -1,6 +1,6 @@
 //! The CIE 1931 xy chromaticity diagram ("horseshoe"), drawn with egui's painter.
 
-use egui::{Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 
 use crate::color::gamut::Triangle;
 use crate::color::locus::LocusPoint;
@@ -10,6 +10,7 @@ use crate::color::temperature::{self, D65};
 use crate::color::xyz::Xy;
 
 /// A marker to draw on the diagram.
+#[derive(Clone)]
 pub struct Marker {
     pub xy: Xy,
     pub label: String,
@@ -26,6 +27,9 @@ pub struct DiagramContent<'a> {
     /// A measured display gamut, if any.
     pub native: Option<(Triangle, &'a str)>,
     pub markers: &'a [Marker],
+    /// Markers close to D65 to repeat in an enlarged inset; empty for none.
+    /// Deviations of white and grays are too small to see at full scale.
+    pub near_white: &'a [Marker],
 }
 
 /// Visible region of the xy plane.
@@ -71,14 +75,20 @@ fn display_color(xy: Xy) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// Draw the diagram, filling the available width (square-ish aspect).
+/// Space around the plot for the axis numbers.
+const MARGIN: f32 = 18.0;
+
+/// Draw the diagram in the available width, always in the same proportions.
 pub fn show(ui: &mut Ui, content: &DiagramContent<'_>) {
     let width = ui.available_width().min(560.0);
-    let size = Vec2::new(width, width * (Y_RANGE.1 - Y_RANGE.0) / (X_RANGE.1 - X_RANGE.0));
+    let plot_width = (width - 2.0 * MARGIN).max(1.0);
+    let plot_height = plot_width * (Y_RANGE.1 - Y_RANGE.0) / (X_RANGE.1 - X_RANGE.0);
+    let size = Vec2::new(width, plot_height + 2.0 * MARGIN);
     let (response, painter) = ui.allocate_painter(size, Sense::hover());
-    let map = Mapping {
-        rect: response.rect.shrink(18.0),
-    };
+    // A justified layout (such as a column) hands out a wider area than asked
+    // for; drawing into all of it would stretch the diagram.
+    let area = Rect::from_min_size(response.rect.min, size);
+    let map = Mapping { rect: area.shrink(MARGIN) };
     let text_color = ui.visuals().text_color();
     let weak = ui.visuals().weak_text_color();
     let small = FontId::proportional(11.0);
@@ -176,12 +186,7 @@ pub fn show(ui: &mut Ui, content: &DiagramContent<'_>) {
     // Markers.
     for m in content.markers {
         let pos = map.to_screen(m.xy);
-        if m.hollow {
-            painter.circle_stroke(pos, 6.0, Stroke::new(2.0, m.color));
-        } else {
-            painter.circle_filled(pos, 5.0, m.color);
-            painter.circle_stroke(pos, 5.0, Stroke::new(1.0, Color32::BLACK));
-        }
+        draw_dot(&painter, pos, m);
         if !m.label.is_empty() {
             // Dark text on a light chip so the label reads on any fill color.
             let galley = painter.layout_no_wrap(m.label.clone(), small.clone(), Color32::BLACK);
@@ -191,16 +196,86 @@ pub fn show(ui: &mut Ui, content: &DiagramContent<'_>) {
         }
     }
 
+    if !content.near_white.is_empty() {
+        white_inset(&painter, map.rect, content.near_white);
+    }
+
     // Hover readout: the xy under the mouse and whether sRGB contains it.
-    if let Some(pos) = response.hover_pos() {
+    if let Some(pos) = response.hover_pos().filter(|p| map.rect.contains(*p)) {
         let xy = map.to_xy(pos);
         let note = if RgbSpace::srgb().contains(xy) { "inside sRGB" } else { "outside sRGB" };
         painter.text(
-            response.rect.right_top() + Vec2::new(-6.0, 4.0),
-            Align2::RIGHT_TOP,
+            map.rect.right_bottom() - Vec2::new(4.0, 4.0),
+            Align2::RIGHT_BOTTOM,
             format!("x {:.3}  y {:.3}  ({note})", xy.x, xy.y),
             small,
             text_color,
         );
+    }
+}
+
+fn draw_dot(painter: &Painter, pos: Pos2, m: &Marker) {
+    if m.hollow {
+        painter.circle_stroke(pos, 6.0, Stroke::new(2.0, m.color));
+    } else {
+        painter.circle_filled(pos, 5.0, m.color);
+        painter.circle_stroke(pos, 5.0, Stroke::new(1.0, Color32::BLACK));
+    }
+}
+
+/// Half the width of the inset in xy: the smallest step that holds all `markers`.
+fn inset_reach(markers: &[Marker]) -> f64 {
+    let farthest = markers.iter().map(|m| (m.xy.x - D65.x).abs().max((m.xy.y - D65.y).abs())).fold(0.0, f64::max);
+    [0.005, 0.01, 0.02, 0.05].into_iter().find(|r| farthest < r * 0.9).unwrap_or(0.1)
+}
+
+/// The surroundings of D65, enlarged, in the empty top right of `plot`.
+fn white_inset(painter: &Painter, plot: Rect, markers: &[Marker]) {
+    let side = plot.width() * 0.36;
+    let rect = Rect::from_min_size(Pos2::new(plot.right() - side, plot.top()), Vec2::splat(side));
+    let reach = inset_reach(markers);
+    let to_screen = |xy: Xy| {
+        let scale = f64::from(side) / (2.0 * reach);
+        rect.center() + Vec2::new(((xy.x - D65.x) * scale) as f32, (-(xy.y - D65.y) * scale) as f32)
+    };
+    painter.rect_filled(rect, 4.0, Color32::from_gray(170));
+    let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    let line = Stroke::new(1.0, Color32::from_gray(130));
+    clipped.line_segment([rect.center_top(), rect.center_bottom()], line);
+    clipped.line_segment([rect.left_center(), rect.right_center()], line);
+    for m in markers {
+        draw_dot(&clipped, to_screen(m.xy), m);
+    }
+    let font = FontId::proportional(11.0);
+    painter.text(rect.left_top() + Vec2::new(5.0, 3.0), Align2::LEFT_TOP, "White and grays, enlarged", font.clone(), Color32::BLACK);
+    painter.text(
+        rect.left_bottom() + Vec2::new(5.0, -3.0),
+        Align2::LEFT_BOTTOM,
+        format!("D65 ± {reach} in x and y"),
+        font,
+        Color32::BLACK,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plot_has_equal_scales() {
+        let width = 500.0_f32;
+        let height = width * (Y_RANGE.1 - Y_RANGE.0) / (X_RANGE.1 - X_RANGE.0);
+        let map = Mapping { rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height)) };
+        let o = map.to_screen(Xy::new(0.1, 0.1));
+        let dx = map.to_screen(Xy::new(0.3, 0.1)).x - o.x;
+        let dy = o.y - map.to_screen(Xy::new(0.1, 0.3)).y;
+        assert!((dx - dy).abs() < 1e-3);
+    }
+
+    #[test]
+    fn inset_holds_every_marker() {
+        let at = |dx| Marker { xy: Xy::new(D65.x + dx, D65.y), label: String::new(), hollow: false, color: Color32::WHITE };
+        assert_eq!(inset_reach(&[at(0.002)]), 0.005);
+        assert_eq!(inset_reach(&[at(0.002), at(-0.0077)]), 0.01);
     }
 }

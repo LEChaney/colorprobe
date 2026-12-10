@@ -156,6 +156,10 @@ pub struct App {
     pub last_accuracy: Vec<SpaceResult>,
     /// The display's color mode during the last accuracy test.
     pub last_accuracy_mode: Option<ColorMode>,
+    /// `last_accuracy` is the "after" check of a calibration.
+    pub accuracy_from_calibration: bool,
+    /// Scroll to the accuracy results in the next frame.
+    pub show_accuracy: bool,
     /// Report of the last Windows HDR ladder.
     pub hdr_ladder_report: Option<String>,
     /// The MHC2 calibration in progress, if any.
@@ -240,6 +244,8 @@ impl App {
             accuracy_selected: [true; 4],
             last_accuracy: Vec::new(),
             last_accuracy_mode: None,
+            accuracy_from_calibration: false,
+            show_accuracy: false,
             hdr_ladder_report: None,
             display_cal: None,
             cal_targets: Targets { white: WhiteTarget::D65, tone: TransferFunction::Gamma(2.2) },
@@ -407,6 +413,14 @@ Cancelled: the previous profile is the default again.", flow.report()));
                     if std::fs::write(&txt, &report).is_ok() {
                         self.info = Some(format!("Calibration finished. Report saved to {}", txt.display()));
                     }
+                }
+                // Any older results were measured through the previous profile.
+                if let Some(after) = flow.accuracy_after().cloned() {
+                    self.last_accuracy = vec![after];
+                    self.last_accuracy_mode = mode;
+                    self.accuracy_view = 0;
+                    self.accuracy_from_calibration = true;
+                    self.show_accuracy = true;
                 }
                 self.display_cal = None;
                 self.display_cal_report = Some(report);
@@ -750,6 +764,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
                 .map(|(space, results)| accuracy::evaluate(*space, results, native.as_ref()))
                 .collect();
             self.last_accuracy_mode = run.mode;
+            self.accuracy_from_calibration = false;
             self.accuracy_view = 0;
             self.check = None;
             self.restore_acm();

@@ -442,6 +442,7 @@ fn diagram_with_history(app: &App, ui: &mut Ui) {
             spaces: &app.reference_spaces,
             native: native.map(|t| (t, "this display")),
             markers: &markers,
+            near_white: &[],
         },
     );
 }

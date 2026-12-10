@@ -477,6 +477,7 @@ fn native_section(app: &mut App, ui: &mut Ui) {
                 spaces: &app.reference_spaces,
                 native: check.triangle().map(|t| (t, "this display")),
                 markers: &markers,
+                near_white: &[],
             },
         );
         insight_list(&mut cols[1], &insights);
@@ -565,6 +566,13 @@ fn accuracy_section(app: &mut App, ui: &mut Ui) {
     if app.last_accuracy.is_empty() {
         return;
     }
+    if std::mem::take(&mut app.show_accuracy) {
+        ui.scroll_to_cursor(Some(egui::Align::TOP));
+    }
+    if app.accuracy_from_calibration {
+        ui.label(RichText::new("Results of the calibration that just finished, measured through the new profile.").strong());
+        ui.small("The calibration checks sRGB only. Run the test above to check the wider spaces too.");
+    }
     if let Some(mode) = app.last_accuracy_mode {
         ui.small(format!("Measured with: {}. Calibration: {}.", mode.label(), app.calibration_label()));
     }
@@ -622,25 +630,14 @@ fn swatch(p: &PatchResult) -> Color32 {
 
 /// Targets (hollow) and measurements (filled) on the chromaticity diagram.
 fn accuracy_diagram(app: &App, result: &SpaceResult, ui: &mut Ui) {
-    let mut markers = Vec::new();
-    for p in result.patches.iter().filter(|p| !p.patch.gray) {
-        if let Some(t) = p.target_xy {
-            markers.push(Marker {
-                xy: t,
-                label: String::new(),
-                hollow: true,
-                color: Color32::BLACK,
-            });
-        }
-        if let Some(m) = p.measured_xy {
-            markers.push(Marker {
-                xy: m,
-                label: String::new(),
-                hollow: false,
-                color: swatch(p),
-            });
-        }
-    }
+    let markers_of = |p: &PatchResult| {
+        let marker = |xy, hollow, color| Marker { xy, label: String::new(), hollow, color };
+        let target = p.target_xy.map(|xy| marker(xy, true, Color32::BLACK));
+        let measured = p.measured_xy.map(|xy| marker(xy, false, swatch(p)));
+        [target, measured].into_iter().flatten()
+    };
+    let markers: Vec<Marker> = result.patches.iter().flat_map(markers_of).collect();
+    let near_white: Vec<Marker> = result.patches.iter().filter(|p| p.patch.gray).flat_map(markers_of).collect();
     let native = app.last_check.as_ref().and_then(display_check::DisplayCheck::triangle);
     diagram::show(
         ui,
@@ -650,6 +647,7 @@ fn accuracy_diagram(app: &App, result: &SpaceResult, ui: &mut Ui) {
             spaces: &app.reference_spaces,
             native: native.map(|t| (t, "this display")),
             markers: &markers,
+            near_white: &near_white,
         },
     );
     ui.small("Hollow: where the color should be. Filled: where it was measured.");

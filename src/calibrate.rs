@@ -31,20 +31,25 @@ pub fn run(ccss: Option<&Path>, targets: Targets, steps: Steps, only: Option<&st
         anyhow::bail!("the patch window opened on {} instead of {w}; nothing was changed", display.short_name());
     }
     let (mut flow, mut batch) = Flow::start(&display, targets, steps).map_err(anyhow::Error::msg)?;
-    let mut enter: Option<Receiver<()>> = None;
+    let mut typed: Option<Receiver<String>> = None;
     let result = loop {
         if let Some(balance) = flow.white_balance() {
-            let pressed = enter.get_or_insert_with(|| {
+            let typed = typed.get_or_insert_with(|| {
                 eprintln!(
                     "\nAdjust white with the monitor's red, green and blue sliders (and set brightness).\n\
-                     Press Enter here when you are done. Don't change the monitor's settings after that.\n"
+                     Press Enter here when you are done, or type q and Enter to cancel.\n\
+                     Don't change the monitor's settings after that.\n"
                 );
-                enter_pressed()
+                typed_line()
             });
             eprintln!("{}", white_line(balance));
-            if pressed.try_recv().is_ok() {
-                eprintln!("Continuing with the calibration.");
-                flow.finish_white_adjustment();
+            match typed.try_recv() {
+                Ok(line) if line.trim().eq_ignore_ascii_case("q") => break Err(anyhow::anyhow!("cancelled")),
+                Ok(_) => {
+                    eprintln!("Continuing with the calibration.");
+                    flow.finish_white_adjustment();
+                }
+                Err(_) => {}
             }
         } else {
             eprintln!("\n{} ({} patches)", batch.title, batch.patches.len());
@@ -87,13 +92,14 @@ pub fn run(ccss: Option<&Path>, targets: Targets, steps: Steps, only: Option<&st
     result
 }
 
-/// Signals once the user presses Enter.
-fn enter_pressed() -> Receiver<()> {
+/// Delivers the next line the user types.
+fn typed_line() -> Receiver<String> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        // At end of input (no console) nobody can press Enter: don't signal.
-        if std::io::stdin().read_line(&mut String::new()).is_ok_and(|n| n > 0) {
-            let _ = tx.send(());
+        let mut line = String::new();
+        // At end of input (no console) nobody can type: deliver nothing.
+        if std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
+            let _ = tx.send(line);
         }
     });
     rx

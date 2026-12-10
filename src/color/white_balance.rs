@@ -1,4 +1,4 @@
-//! Guidance for adjusting a monitor's white with its own red, green and blue
+//! Guidance for adjusting a monitor's white and brightness with its own
 //! sliders, before a calibration profile takes care of the rest.
 //!
 //! White is a mix of the panel's three primaries. From their measured colors
@@ -17,6 +17,9 @@ const CHANNEL_TOLERANCE: f64 = 0.01;
 /// Beyond this excess, suggest a bigger move.
 const LARGE_EXCESS: f64 = 0.06;
 
+/// Brightness within this fraction of the target is close enough.
+const BRIGHTNESS_TOLERANCE: f64 = 0.02;
+
 /// How one reading of white compares with the target.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WhiteBalance {
@@ -27,13 +30,15 @@ pub struct WhiteBalance {
     /// How much too strong red, green and blue are, relative to the weakest
     /// channel: 0 for that one, 0.05 for a channel with 5% too much light.
     pub excess: [f64; 3],
+    /// The brightness to aim for (cd/m²), if the user wants a certain one.
+    pub target_nits: Option<f64>,
 }
 
 impl WhiteBalance {
     /// Compare `white` with `target`, given the panel's primaries (measured
     /// at full signal; their brightness doesn't matter, so sliders may have
     /// moved since). `None` if the readings make no sense.
-    pub fn new(primaries: &[Xyz; 3], white: Xyz, target: Xy) -> Option<WhiteBalance> {
+    pub fn new(primaries: &[Xyz; 3], white: Xyz, target: Xy, target_nits: Option<f64>) -> Option<WhiteBalance> {
         let [r, g, b] = primaries.map(Xyz::to_array);
         let light_to_rgb = Mat3::from_columns(r, g, b).inverse()?;
         let has = light_to_rgb.apply(white.to_array());
@@ -47,11 +52,36 @@ impl WhiteBalance {
             white,
             delta_uv: white.uv()?.distance(target.to_uv()),
             excess: strength.map(|s| s / weakest - 1.0),
+            target_nits,
         })
     }
 
+    /// Is the color of white on target?
     pub fn close_enough(&self) -> bool {
         self.delta_uv < CLOSE_ENOUGH
+    }
+
+    /// How far brightness is from its target, as a fraction: -0.1 is 10% too
+    /// dark. `None` without a target, or when it is close enough.
+    pub fn brightness_error(&self) -> Option<f64> {
+        let error = self.white.y / self.target_nits? - 1.0;
+        (error.abs() > BRIGHTNESS_TOLERANCE).then_some(error)
+    }
+
+    /// Are both the color and the brightness on target?
+    pub fn done(&self) -> bool {
+        self.close_enough() && self.brightness_error().is_none()
+    }
+
+    /// What to do about brightness, such as "raise brightness (112 of 120 cd/m²)".
+    pub fn brightness_summary(&self) -> Option<String> {
+        let target = self.target_nits?;
+        let move_it = match self.brightness_error() {
+            None => "brightness is on target",
+            Some(e) if e < 0.0 => "raise brightness",
+            Some(_) => "lower brightness",
+        };
+        Some(format!("{move_it} ({:.0} of {target:.0} cd/m²)", self.white.y))
     }
 
     /// What to do with each slider.
@@ -109,14 +139,14 @@ mod tests {
     #[test]
     fn balanced_white_needs_nothing() {
         let (p, white) = panel([0.8; 3]);
-        let b = WhiteBalance::new(&p, white, D65).unwrap();
-        assert!(b.close_enough() && b.advice() == [Advice::Keep; 3], "{b:?}");
+        let b = WhiteBalance::new(&p, white, D65, None).unwrap();
+        assert!(b.done() && b.advice() == [Advice::Keep; 3], "{b:?}");
     }
 
     #[test]
     fn finds_the_channels_that_are_too_strong() {
         let (p, white) = panel([0.8, 0.84, 1.0]);
-        let b = WhiteBalance::new(&p, white, D65).unwrap();
+        let b = WhiteBalance::new(&p, white, D65, None).unwrap();
         assert!((b.excess[0]).abs() < 1e-9 && (b.excess[1] - 0.05).abs() < 1e-3 && (b.excess[2] - 0.25).abs() < 1e-3, "{b:?}");
         assert_eq!(b.advice(), [Advice::Keep, Advice::LowerSlightly, Advice::Lower]);
         assert_eq!(b.summary(), "lower green slightly (5% too strong), lower blue (25% too strong)");
@@ -125,6 +155,15 @@ mod tests {
     #[test]
     fn nonsense_readings_give_no_advice() {
         let (p, _) = panel([1.0; 3]);
-        assert!(WhiteBalance::new(&p, Xyz::new(0.0, 0.0, 0.0), D65).is_none());
+        assert!(WhiteBalance::new(&p, Xyz::new(0.0, 0.0, 0.0), D65, None).is_none());
+    }
+
+    #[test]
+    fn guides_brightness_to_its_target() {
+        let (p, white) = panel([0.8; 3]); // 80 cd/m²
+        let at = |target| WhiteBalance::new(&p, white, D65, Some(target)).unwrap();
+        assert_eq!(at(100.0).brightness_summary().unwrap(), "raise brightness (80 of 100 cd/m²)");
+        assert_eq!(at(60.0).brightness_summary().unwrap(), "lower brightness (80 of 60 cd/m²)");
+        assert!(!at(100.0).done() && at(81.0).done());
     }
 }

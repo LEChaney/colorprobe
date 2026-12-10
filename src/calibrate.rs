@@ -108,5 +108,10 @@ fn typed_line() -> Receiver<String> {
 /// One line of the live white readout.
 fn white_line(b: &WhiteBalance) -> String {
     let xy = b.white.xy().map_or("—".into(), |xy| format!("{:.4}, {:.4}", xy.x, xy.y));
-    format!("  white {xy}  off by {:.4}  {:4.0} cd/m²   {}", b.delta_uv, b.white.y, b.summary())
+    let mut line = format!("  white {xy}  off by {:.4}  {:4.0} cd/m²   {}", b.delta_uv, b.white.y, b.summary());
+    if let Some(brightness) = b.brightness_summary() {
+        line.push_str("; ");
+        line.push_str(&brightness);
+    }
+    line
 }

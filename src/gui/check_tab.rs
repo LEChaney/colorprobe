@@ -103,13 +103,30 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
         ui.checkbox(&mut app.cal_steps.skip_baseline, "Skip the \"before\" accuracy check");
         ui.add_enabled(
             app.cal_targets.white == WhiteTarget::D65,
-            egui::Checkbox::new(&mut app.cal_steps.adjust_white, "Adjust white with the monitor's own sliders first"),
+            egui::Checkbox::new(&mut app.cal_steps.adjust_white, "Adjust white and brightness with the monitor's own sliders first"),
         )
         .on_hover_text(
             "For monitors with red, green and blue gain sliders. A live readout shows which one to move. \
              The less white the profile has to correct, the more of the signal's levels are left for \
              smooth gradients. Not needed if white is already close to D65.",
         );
+        if app.cal_steps.adjust_white && app.cal_targets.white == WhiteTarget::D65 {
+            ui.horizontal(|ui| {
+                const COMMON_NITS: f64 = 120.0;
+                let target = &mut app.cal_steps.target_nits;
+                let mut wanted = target.is_some();
+                if ui.checkbox(&mut wanted, "Aim for a brightness of").changed() {
+                    *target = wanted.then_some(COMMON_NITS);
+                }
+                let mut nits = target.unwrap_or(COMMON_NITS);
+                let field = egui::DragValue::new(&mut nits).range(20.0..=1000.0).speed(1.0).suffix(" cd/m²");
+                if ui.add_enabled(wanted, field).changed() {
+                    *target = Some(nits);
+                }
+            })
+            .response
+            .on_hover_text("80 to 120 cd/m² suits a dim to normally lit room; a bright room needs more.");
+        }
     });
     white_adjustment(app, ui);
     let acm = matches!(mode, Some(ColorMode::AutoColorManaged | ColorMode::Hdr));
@@ -140,7 +157,7 @@ fn white_adjustment(app: &mut App, ui: &mut Ui) {
     let good = Color32::from_rgb(40, 160, 60);
     let work = Color32::from_rgb(230, 160, 40);
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.heading("Adjust white on the monitor");
+        ui.heading("Adjust white and brightness on the monitor");
         ui.label(
             "Use the red, green and blue gain sliders in the monitor's menu or its software. Make one small \
              change, then wait for the readout to follow (a second or two). Set brightness here too. Lowering a \
@@ -149,6 +166,10 @@ fn white_adjustment(app: &mut App, ui: &mut Ui) {
         ui.add_space(4.0);
         let color = if balance.close_enough() { good } else { work };
         ui.label(RichText::new(balance.summary()).size(22.0).strong().color(color));
+        if let Some(brightness) = balance.brightness_summary() {
+            let color = if balance.brightness_error().is_none() { good } else { work };
+            ui.label(RichText::new(brightness).size(22.0).strong().color(color));
+        }
         egui::Grid::new("white_balance").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
             for ((name, excess), advice) in ["Red", "Green", "Blue"].iter().zip(balance.excess).zip(balance.advice()) {
                 ui.label(*name);

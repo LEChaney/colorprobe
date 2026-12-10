@@ -121,7 +121,7 @@ colorprobe ramp [--from R,G,B] [--to R,G,B] [--steps N]
                                 step through 8-bit colors and flag codes whose color jumps
 colorprobe web-probe [--suites sdr,gamut,hdr,images] [--area 0.1] [--port 8723]
                                 serve the patch page and measure the device that opens it
-colorprobe calibrate [--white d65|native] [--tone srgb|2.2] [--adjust-white]
+colorprobe calibrate [--white d65|native] [--tone srgb|2.2] [--adjust-white [--brightness 120]]
                                 measure the display and install an MHC2 calibration profile, SDR+ACM or HDR (experimental;
                                 also in the app: Display check → Calibrate)
 colorprobe test-display [--ccss FILE] [--spaces srgb,p3,adobe,rec2020|all|none] [--no-native] [--profile-ab]

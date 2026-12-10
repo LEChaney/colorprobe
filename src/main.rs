@@ -164,6 +164,9 @@ enum Command {
         /// a live readout; press Enter to go on (SDR, D65 only).
         #[arg(long)]
         adjust_white: bool,
+        /// Brightness to aim for while adjusting white, in cd/m², e.g. 120.
+        #[arg(long, requires = "adjust_white", value_parser = parse_nits)]
+        brightness: Option<f64>,
         /// Only calibrate this display (e.g. DISPLAY1, as `displays` lists
         /// it); the patch window opens there.
         #[arg(long)]
@@ -177,6 +180,13 @@ enum Command {
     /// Internal: the patch window process the GUI starts.
     #[command(hide = true)]
     PatchWindow,
+}
+
+fn parse_nits(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(n) if (20.0..=1000.0).contains(&n) => Ok(n),
+        _ => Err("expected a brightness between 20 and 1000 cd/m²".into()),
+    }
 }
 
 fn parse_rgb(s: &str) -> Result<[u8; 3], String> {
@@ -213,7 +223,7 @@ fn main() -> Result<()> {
                 .map_err(|_| anyhow::anyhow!("--area takes numbers like 0.1,1"))?;
             web_test::run(ccss.as_deref(), &bind, port, &suites, &areas, settle_ms)
         }
-        Command::Calibrate { ccss, white, tone, skip_baseline, adjust_white, display } => {
+        Command::Calibrate { ccss, white, tone, skip_baseline, adjust_white, brightness, display } => {
             let white = match white.to_ascii_lowercase().as_str() {
                 "d65" => WhiteTarget::D65,
                 "native" => WhiteTarget::Native,
@@ -223,7 +233,7 @@ fn main() -> Result<()> {
                 "srgb" => TransferFunction::Srgb,
                 g => TransferFunction::Gamma(g.trim_start_matches("gamma").trim().parse().map_err(|_| anyhow::anyhow!("unknown tone '{g}': use srgb or a gamma like 2.2"))?),
             };
-            calibrate::run(ccss.as_deref(), Targets { white, tone }, Steps { skip_baseline, adjust_white }, display.as_deref())
+            calibrate::run(ccss.as_deref(), Targets { white, tone }, Steps { skip_baseline, adjust_white, target_nits: brightness }, display.as_deref())
         }
         Command::ReloadProfile { display } => reload_profile(&display),
         Command::ClearCurves { display } => clear_curves(&display),

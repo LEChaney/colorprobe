@@ -75,12 +75,16 @@ pub struct Batch {
 }
 
 /// What to do besides the calibration itself.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Steps {
     /// Don't measure the "before" accuracy.
     pub skip_baseline: bool,
-    /// Let the user adjust white on the monitor first (SDR, D65 target).
+    /// Let the user adjust white and brightness on the monitor first (SDR,
+    /// D65 target).
     pub adjust_white: bool,
+    /// The brightness to aim for in that step, in cd/m². It guides the user;
+    /// the profile itself doesn't change the display's brightness.
+    pub target_nits: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -382,7 +386,7 @@ impl Flow {
 
     fn judge_white(&mut self, white: Xyz) -> Result<WhiteBalance, String> {
         let primaries = self.white_primaries.as_ref().ok_or("calibration state lost")?;
-        let balance = WhiteBalance::new(primaries, white, D65)
+        let balance = WhiteBalance::new(primaries, white, D65, self.steps.target_nits)
             .ok_or("the white and primary readings make no sense together: is the sensor on the patch?")?;
         self.white_now = Some(balance);
         Ok(balance)
@@ -390,6 +394,9 @@ impl Flow {
 
     fn report_white_adjustment(&mut self) {
         let _ = writeln!(self.report, "\n== White adjusted on the monitor ==");
+        if let Some(n) = self.steps.target_nits {
+            let _ = writeln!(self.report, "  brightness target {n:.0} cd/m²");
+        }
         for (label, w) in [("before", self.white_start), ("after", self.white_now)] {
             if let Some(w) = w {
                 let _ = writeln!(

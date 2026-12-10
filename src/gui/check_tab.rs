@@ -68,17 +68,17 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
     ui.heading("Calibrate");
     if hdr {
         ui.label(
-            "This display is in HDR. Measures a gray ladder up to 1000 cd/m² and a few colors, then builds and              installs an HDR MHC2 profile: grays track PQ at the panel's current level (a laptop's brightness              slider stays in charge), white is D65, colors are corrected, and the real black, peak and              primaries are recorded for HDR apps and games. Above the level the panel can hold full-screen,              highlights are left to the display.",
+            "This display is in HDR. Measures a gray ladder up to 1000 cd/m² and a few colors, then builds and installs an HDR MHC2 profile: grays track PQ at the panel's current level (a laptop's brightness slider stays in charge), white is D65, colors are corrected, and the real black, peak and primaries are recorded for HDR apps and games. Above the level the panel can hold full-screen, highlights are left to the display.",
         );
         ui.small(
-            "Changes this display's default HDR profile three times, switching HDR off and on after each so              Windows really reloads it: the screen goes dark for a few seconds each time. Your current HDR              default stays in the list and is put back if the run fails or you cancel. Measures with the              full patch window, so an OLED's peak is its full-screen peak. About 40 patches plus the SDR check.",
+            "Changes this display's default HDR profile three times, switching HDR off and on after each so Windows really reloads it: the screen goes dark for a few seconds each time. Your current HDR default stays in the list and is put back if the run fails or you cancel. Measures with the full patch window, so an OLED's peak is its full-screen peak. About 40 patches plus the SDR check.",
         );
     } else {
         ui.label(
-            "Measures the bare panel, then builds and installs an MHC2 profile so Windows corrects its              gamut, white and tone curve. For a display in SDR with Auto Color Management on, or in HDR.",
+            "Measures the bare panel, then builds and installs an MHC2 profile so Windows corrects its gamut, white and tone curve. For a display in SDR with Auto Color Management on, or in HDR.",
         );
         ui.small(
-            "Changes this display's default color profile: it installs a temporary pass-through profile,              a first calibration, then the final one, switching Auto Color Management off and on after each so              Windows really reloads it (the screen may flicker). Your current default stays in the list              (Settings → Display → Color profile) and is put back if the run fails or you cancel. Quit vendor              tools such as XPPen ColorMaster first: they can re-apply their own profile. About 110 patches, 3 minutes.",
+            "Changes this display's default color profile: it installs a temporary pass-through profile, a first calibration, then the final one, switching Auto Color Management off and on after each so Windows really reloads it (the screen may flicker). Your current default stays in the list (Settings → Display → Color profile) and is put back if the run fails or you cancel. Quit vendor tools such as XPPen ColorMaster first: they can re-apply their own profile. About 110 patches, 3 minutes.",
         );
     }
     let running = app.display_cal.is_some();
@@ -636,8 +636,9 @@ fn accuracy_diagram(app: &App, result: &SpaceResult, ui: &mut Ui) {
         let measured = p.measured_xy.map(|xy| marker(xy, false, swatch(p)));
         [target, measured].into_iter().flatten()
     };
-    let markers: Vec<Marker> = result.patches.iter().flat_map(markers_of).collect();
-    let near_white: Vec<Marker> = result.patches.iter().filter(|p| p.patch.gray).flat_map(markers_of).collect();
+    // White comes first in the patches: draw it last, on top of the grays.
+    let markers: Vec<Marker> = result.patches.iter().rev().flat_map(markers_of).collect();
+    let near_white: Vec<Marker> = result.patches.iter().rev().filter(|p| p.patch.gray).flat_map(markers_of).collect();
     let native = app.last_check.as_ref().and_then(display_check::DisplayCheck::triangle);
     diagram::show(
         ui,

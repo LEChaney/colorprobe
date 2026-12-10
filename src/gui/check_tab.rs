@@ -137,8 +137,24 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
         {
             app.request_run(super::app::PendingRun::Calibrate);
         }
-        if !acm {
-            ui.small("Needs the patch window on a display in HDR, or in SDR with Auto Color Management on.");
+        match mode {
+            None if !app.patch.open => {
+                if ui.button("Open the patch window").clicked() {
+                    app.patch.open = true;
+                }
+                ui.label("first, then move it onto the display to calibrate.");
+            }
+            None => {
+                ui.label("Waiting for the patch window to report its display…");
+            }
+            Some(_) if !acm => {
+                ui.label("The patch window's display needs Auto Color Management or HDR turned on.");
+            }
+            Some(_) => {
+                if let Some(d) = &app.patch.display {
+                    ui.label(format!("Calibrates {}, where the patch window is.", d.short_name()));
+                }
+            }
         }
     });
     if let Some(report) = app.display_cal_report.clone() {

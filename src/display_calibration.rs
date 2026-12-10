@@ -101,6 +101,8 @@ pub struct Flow {
     hdr_bare: Option<[Xyz; 3]>,
     /// The HDR primaries check has been measured a second time.
     hdr_remeasured: bool,
+    /// The graphics card curves in use before an SDR calibration cleared them.
+    ramp_before: Option<platform::GammaRamp>,
     /// What Windows reported before the run (HDR pass-through metadata).
     dxgi: Option<platform::DxgiColorimetry>,
 }
@@ -151,6 +153,7 @@ impl Flow {
             hdr_model: None,
             hdr_bare: None,
             hdr_remeasured: false,
+            ramp_before: if hdr { None } else { platform::gamma_ramp(&display.device_name) },
             dxgi: platform::dxgi_colorimetry(&display.device_name),
         };
         if hdr {
@@ -285,6 +288,12 @@ impl Flow {
                 "Could not make Windows reload the profile ({e}): switch Auto Color Management off and on in Settings → Display."
             );
         }
+        if any_installed
+            && let Some(ramp) = &self.ramp_before
+            && let Err(e) = platform::set_gamma_ramp(&self.device, ramp)
+        {
+            let _ = writeln!(self.report, "Could not put the previous graphics card curves back: {e}.");
+        }
         self.phase = Phase::Done;
     }
 
@@ -354,6 +363,11 @@ impl Flow {
         self.installed.push(name.to_owned());
         platform::add_default_profile_for(&self.device, name, self.hdr)?;
         reload_color_pipeline(&self.device, self.hdr)?;
+        if !self.hdr {
+            // Windows applies the graphics card's gamma ramp after ACM. Curves
+            // left there by an older profile would come on top of this one.
+            platform::set_gamma_ramp(&self.device, &platform::GammaRamp::linear())?;
+        }
         let red = profile.red.xy().ok_or("the profile's red primary has no chromaticity")?;
         Ok(ProfileWait { device: self.device.clone(), name: name.to_owned(), red })
     }

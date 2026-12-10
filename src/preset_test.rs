@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 
+use colorprobe::color::icc::IccProfile;
 use colorprobe::color::mhc2_calibration::uncorrected_profile;
 use colorprobe::color::rgb_space::{RgbSpace, TransferFunction};
 use colorprobe::explain::accuracy::{self, SpaceResult, TestSpace};
@@ -58,8 +59,10 @@ impl Restore {
         // Switching ACM off first makes Windows reload the restored profile.
         platform::set_auto_color_management(&self.device, false)?;
         std::thread::sleep(MODE_SETTLE);
-        if let Some(ramp) = &self.ramp {
-            platform::set_gamma_ramp(&self.device, ramp)?;
+        // Curves the profile doesn't contain are another profile's leftovers.
+        match &self.ramp {
+            Some(ramp) if self.profile.as_deref().is_some_and(has_vcgt) => platform::set_gamma_ramp(&self.device, ramp)?,
+            _ => platform::set_gamma_ramp(&self.device, &GammaRamp::linear())?,
         }
         if self.acm {
             platform::set_auto_color_management(&self.device, true)?;
@@ -81,6 +84,14 @@ impl Drop for Restore {
             Err(e) => eprintln!("\nCould not restore everything ({e}). Before the test: {before}. Set it in Settings → Display."),
         }
     }
+}
+
+/// Does an installed profile carry graphics card curves?
+fn has_vcgt(name: &str) -> bool {
+    std::fs::read(platform::color_directory().join(name))
+        .ok()
+        .and_then(|b| IccProfile::parse(&b).ok())
+        .is_some_and(|p| p.has_vcgt)
 }
 
 pub fn run(ccss: Option<&Path>, preset: &str, display: Option<&str>) -> Result<()> {

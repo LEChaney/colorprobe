@@ -1,9 +1,11 @@
 //! `colorprobe preset-test`: what an uncalibrated user gets from one of the
 //! monitor's own color presets (sRGB, Adobe RGB, P3, native ...).
 //!
-//! The display's color profiles are taken away for the duration of the test,
-//! so Windows knows only what the monitor's EDID says. The same sRGB colors
-//! are then measured with Auto Color Management (ACM) off and on:
+//! A temporary profile stands in for "no profile": it declares exactly the
+//! primaries and white the monitor's EDID does and corrects nothing. (Really
+//! removing the profiles isn't reliable: Windows may fall back to another
+//! one.) The same sRGB colors are then measured with Auto Color Management
+//! (ACM) off and on:
 //!
 //! * ACM off: pixels reach the monitor unchanged, so the primaries measured
 //!   here are the preset's own.
@@ -11,7 +13,7 @@
 //!   has. If the preset changed them and the EDID didn't follow, colors are
 //!   converted for the wrong display.
 //!
-//! The profiles and the ACM setting are put back afterwards, also when a
+//! The profile, gamma ramp and ACM setting are put back afterwards, also when a
 //! measurement fails (but not when the program is killed).
 
 use std::path::Path;
@@ -19,9 +21,12 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 
+use colorprobe::color::mhc2_calibration::uncorrected_profile;
+use colorprobe::color::rgb_space::{RgbSpace, TransferFunction};
 use colorprobe::explain::accuracy::{self, SpaceResult, TestSpace};
 use colorprobe::gui::patch_protocol::Command;
-use colorprobe::platform::{self, ColorMode, ProfileSetup, edid};
+use colorprobe::platform::edid::EdidColor;
+use colorprobe::platform::{self, ColorMode, GammaRamp, edid};
 
 use crate::display_test::{Runner, fmt_xy, measure_space, print_space};
 
@@ -32,26 +37,48 @@ const MODE_SETTLE: Duration = Duration::from_secs(4);
 /// still count as the same.
 const SAME_PRIMARY: f64 = 0.004;
 
-/// Puts the profiles and the ACM setting back when dropped.
+/// The stand-in profile's file name.
+const EDID_PROFILE: &str = "colorprobe EDID stand-in (temporary).icc";
+
+/// What was in use before the test; put back when dropped.
 struct Restore {
     device: String,
-    profiles: ProfileSetup,
+    profile: Option<String>,
+    ramp: Option<GammaRamp>,
     acm: bool,
+}
+
+impl Restore {
+    fn put_back(&self) -> Result<(), String> {
+        if let Some(p) = &self.profile {
+            platform::add_default_profile(&self.device, p)?;
+        }
+        platform::remove_profile(&self.device, EDID_PROFILE)?;
+        platform::uninstall_profile(EDID_PROFILE)?;
+        // Switching ACM off first makes Windows reload the restored profile.
+        platform::set_auto_color_management(&self.device, false)?;
+        std::thread::sleep(MODE_SETTLE);
+        if let Some(ramp) = &self.ramp {
+            platform::set_gamma_ramp(&self.device, ramp)?;
+        }
+        if self.acm {
+            platform::set_auto_color_management(&self.device, true)?;
+            std::thread::sleep(MODE_SETTLE);
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        match platform::restore_profiles(&self.device, &self.profiles) {
-            Ok(()) => eprintln!("\nProfiles restored (default: {}).", self.profiles.default_profile.as_deref().unwrap_or("none")),
-            Err(e) => eprintln!("\nCould not restore the profiles: {e}. They were: {:?}", self.profiles),
-        }
-        // Switching ACM off first makes Windows reload the restored profile.
-        let toggled = platform::set_auto_color_management(&self.device, false).and_then(|()| {
-            std::thread::sleep(MODE_SETTLE);
-            if self.acm { platform::set_auto_color_management(&self.device, true) } else { Ok(()) }
-        });
-        if let Err(e) = toggled {
-            eprintln!("Could not restore Auto Color Management ({e}); it was {}.", if self.acm { "on" } else { "off" });
+        let before = format!(
+            "profile {}, ACM {}",
+            self.profile.as_deref().unwrap_or("none"),
+            if self.acm { "on" } else { "off" }
+        );
+        match self.put_back() {
+            Ok(()) => eprintln!("\nRestored: {before}."),
+            Err(e) => eprintln!("\nCould not restore everything ({e}). Before the test: {before}. Set it in Settings → Display."),
         }
     }
 }
@@ -77,14 +104,16 @@ pub fn run(ccss: Option<&Path>, preset: &str, display: Option<&str>) -> Result<(
         bail!("{} does not support Auto Color Management", info.short_name());
     }
     let device = info.device_name.clone();
+    let claimed = platform::edid(&device).and_then(|b| edid::parse(&b)).context("could not read the monitor's EDID")?;
 
     let result = {
-        let _restore = Restore {
+        let mut restore = Restore {
             device: device.clone(),
-            profiles: platform::remove_profiles(&device).map_err(anyhow::Error::msg)?,
+            profile: platform::profile_setup(&device).and_then(|s| s.default_profile),
+            ramp: None,
             acm: info.mode == ColorMode::AutoColorManaged,
         };
-        measure_both(&mut runner, &device)
+        use_edid_profile(&device, &claimed).and_then(|()| measure_both(&mut runner, &device, &mut restore))
     };
     runner.window.send(&Command::Quit);
     let (off, on) = result?;
@@ -97,14 +126,33 @@ pub fn run(ccss: Option<&Path>, preset: &str, display: Option<&str>) -> Result<(
     Ok(())
 }
 
-fn measure_both(runner: &mut Runner, device: &str) -> Result<(SpaceResult, SpaceResult)> {
+/// Install the stand-in profile and make it the display's default.
+fn use_edid_profile(device: &str, claimed: &EdidColor) -> Result<()> {
+    let space = RgbSpace {
+        name: "EDID",
+        red: claimed.red,
+        green: claimed.green,
+        blue: claimed.blue,
+        white: claimed.white,
+        transfer: TransferFunction::Srgb,
+    };
+    let path = std::env::temp_dir().join(EDID_PROFILE);
+    std::fs::write(&path, uncorrected_profile(&space, "colorprobe EDID stand-in (temporary)").to_bytes())?;
+    platform::install_profile(&path).map_err(anyhow::Error::msg)?;
+    platform::add_default_profile(device, EDID_PROFILE).map_err(anyhow::Error::msg)
+}
+
+fn measure_both(runner: &mut Runner, device: &str, restore: &mut Restore) -> Result<(SpaceResult, SpaceResult)> {
     switch_acm(device, false)?;
-    if platform::gamma_ramp_is_linear(device) == Some(false) {
-        println!("Note: a calibration curve (vcgt) is loaded in the graphics card and affects the ACM-off readings.\n");
-    }
+    // An older calibration's curves may still sit in the graphics card.
+    restore.ramp = platform::gamma_ramp(device);
+    platform::set_gamma_ramp(device, &GammaRamp::linear()).map_err(anyhow::Error::msg)?;
     let off = measure_space(runner, TestSpace::Srgb8, None)?;
+    if !platform::gamma_ramp(device).is_some_and(|r| r.is_linear()) {
+        bail!("a calibration curve was loaded into the graphics card during the test");
+    }
     switch_acm(device, true)?;
-    print_what_windows_believes(device);
+    check_windows_uses_edid(device)?;
     let on = measure_space(runner, TestSpace::Srgb8, None)?;
     Ok((off, on))
 }
@@ -120,19 +168,20 @@ fn switch_acm(device: &str, on: bool) -> Result<()> {
     Ok(())
 }
 
-/// The primaries ACM converts to, and whether they are the EDID's.
-fn print_what_windows_believes(device: &str) {
-    let Some(d) = platform::dxgi_colorimetry(device) else { return };
-    println!("Windows believes: R {}  G {}  B {}", fmt_xy(Some(d.red)), fmt_xy(Some(d.green)), fmt_xy(Some(d.blue)));
-    let Some(e) = platform::edid(device).and_then(|b| edid::parse(&b)) else { return };
-    println!("The EDID says:    R {}  G {}  B {}", fmt_xy(Some(e.red)), fmt_xy(Some(e.green)), fmt_xy(Some(e.blue)));
-    let same = [(d.red, e.red), (d.green, e.green), (d.blue, e.blue)]
+/// Make sure the primaries ACM converts to are the EDID's.
+fn check_windows_uses_edid(device: &str) -> Result<()> {
+    let used = platform::dxgi_colorimetry(device).context("could not read which primaries Windows uses")?;
+    let claimed = platform::edid(device).and_then(|b| edid::parse(&b)).context("could not read the monitor's EDID")?;
+    let text = |r, g, b| format!("R {}  G {}  B {}", fmt_xy(Some(r)), fmt_xy(Some(g)), fmt_xy(Some(b)));
+    println!("Windows believes: {}", text(used.red, used.green, used.blue));
+    println!("The EDID says:    {}\n", text(claimed.red, claimed.green, claimed.blue));
+    let same = [(used.red, claimed.red), (used.green, claimed.green), (used.blue, claimed.blue)]
         .iter()
         .all(|(a, b)| (a.x - b.x).abs() < SAME_PRIMARY && (a.y - b.y).abs() < SAME_PRIMARY);
     if !same {
-        println!("WARNING: these differ, so another description (a profile?) is still in use; don't trust the ACM-on results.");
+        bail!("Windows is using other primaries than the EDID's, so this wouldn't show what an uncalibrated user gets");
     }
-    println!();
+    Ok(())
 }
 
 fn print_summary(preset: &str, off: &SpaceResult, on: &SpaceResult) {

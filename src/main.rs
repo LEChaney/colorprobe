@@ -74,7 +74,7 @@ enum Command {
     },
     /// Measure one of the monitor's own color presets the way an uncalibrated
     /// user gets it: sRGB accuracy with no profile, ACM off and on. Select
-    /// the preset on the monitor first. Profiles and ACM are restored after.
+    /// the preset on the monitor first. The profile and ACM are restored after.
     PresetTest {
         /// What to call the preset in the results, e.g. sRGB.
         preset: String,

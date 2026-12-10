@@ -212,7 +212,7 @@ use windows::Win32::UI::ColorSystem::{
 };
 use windows::core::{HSTRING, PWSTR};
 
-use super::ProfileSetup;
+use super::{GammaRamp, ProfileSetup};
 
 /// The active path whose source has this GDI name.
 fn path_named(device_name: &str) -> Option<DISPLAYCONFIG_PATH_INFO> {
@@ -384,25 +384,37 @@ pub fn restore_profiles(device_name: &str, setup: &ProfileSetup) -> Result<(), S
     Ok(())
 }
 
-/// Read the GDI gamma ramp and compare it with a straight line.
-pub fn gamma_ramp_is_linear(device_name: &str) -> Option<bool> {
+/// Run `f` with a device context for one display.
+fn with_display_dc<T>(device_name: &str, f: impl FnOnce(windows::Win32::Graphics::Gdi::HDC) -> T) -> Option<T> {
     use windows::Win32::Graphics::Gdi::{CreateDCW, DeleteDC};
-    use windows::Win32::UI::ColorSystem::GetDeviceGammaRamp;
-    /// Straight ramps end at 0xFFFF or 0xFF00 depending on who wrote them.
-    const TOLERANCE: i32 = 0x180;
-    let mut ramp = [[0u16; 256]; 3];
     let name = HSTRING::from(device_name);
-    // SAFETY: the DC is deleted below; the ramp buffer has the documented size.
-    let ok = unsafe {
+    // SAFETY: the DC is checked, only used by `f`, and deleted here.
+    unsafe {
         let dc = CreateDCW(&name, &name, None, None);
         if dc.is_invalid() {
             return None;
         }
-        let ok = GetDeviceGammaRamp(dc, ramp.as_mut_ptr().cast()).as_bool();
+        let result = f(dc);
         let _ = DeleteDC(dc);
-        ok
-    };
-    ok.then(|| ramp.iter().all(|c| c.iter().enumerate().all(|(i, &v)| (i32::from(v) - i as i32 * 257).abs() <= TOLERANCE)))
+        Some(result)
+    }
+}
+
+pub fn gamma_ramp(device_name: &str) -> Option<GammaRamp> {
+    let mut ramp = [[0u16; 256]; 3];
+    // SAFETY: the buffer has the documented size, 3 × 256 words.
+    let ok = with_display_dc(device_name, |dc| unsafe {
+        windows::Win32::UI::ColorSystem::GetDeviceGammaRamp(dc, ramp.as_mut_ptr().cast()).as_bool()
+    })?;
+    ok.then_some(GammaRamp(ramp))
+}
+
+pub fn set_gamma_ramp(device_name: &str, ramp: &GammaRamp) -> Result<(), String> {
+    // SAFETY: the buffer has the documented size, 3 × 256 words.
+    let ok = with_display_dc(device_name, |dc| unsafe {
+        windows::Win32::UI::ColorSystem::SetDeviceGammaRamp(dc, ramp.0.as_ptr().cast()).as_bool()
+    });
+    if ok == Some(true) { Ok(()) } else { Err(format!("Windows refused the gamma ramp for {device_name}")) }
 }
 
 /// Ask Windows not to turn the display off while this thread runs.

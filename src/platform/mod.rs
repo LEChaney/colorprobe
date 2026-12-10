@@ -172,17 +172,48 @@ pub fn profile_setup(device_name: &str) -> Option<ProfileSetup> {
     }
 }
 
-/// Is the graphics card's gamma ramp (where `vcgt` calibration curves go)
-/// a straight line? `None` if it can't be read.
-pub fn gamma_ramp_is_linear(device_name: &str) -> Option<bool> {
+/// The graphics card's gamma ramp, where `vcgt` calibration curves go: one
+/// 256-entry table per channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GammaRamp(pub [[u16; 256]; 3]);
+
+impl GammaRamp {
+    /// The straight line: no correction.
+    pub fn linear() -> GammaRamp {
+        GammaRamp([std::array::from_fn(|i| i as u16 * 257); 3])
+    }
+
+    pub fn is_linear(&self) -> bool {
+        // Straight ramps end at 0xFFFF or 0xFF00 depending on who wrote them.
+        const TOLERANCE: u16 = 0x180;
+        let line = GammaRamp::linear();
+        self.0.iter().flatten().zip(line.0.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= TOLERANCE)
+    }
+}
+
+/// Read a display's gamma ramp.
+pub fn gamma_ramp(device_name: &str) -> Option<GammaRamp> {
     #[cfg(windows)]
     {
-        windows::gamma_ramp_is_linear(device_name)
+        windows::gamma_ramp(device_name)
     }
     #[cfg(not(windows))]
     {
         let _ = device_name;
         None
+    }
+}
+
+/// Load a gamma ramp. It stays until something else replaces it.
+pub fn set_gamma_ramp(device_name: &str, ramp: &GammaRamp) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::set_gamma_ramp(device_name, ramp)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_name, ramp);
+        Err("only supported on Windows".into())
     }
 }
 

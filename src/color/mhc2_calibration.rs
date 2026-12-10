@@ -323,14 +323,20 @@ pub fn calibrated_profile(model: &NativeModel, targets: Targets, matrix: &Mat3, 
 /// white, identity matrix, identity curves. Windows converts sRGB to
 /// "sRGB" and leaves the values alone.
 pub fn passthrough_profile() -> DisplayProfile {
-    let s = RgbSpace::srgb().rgb_to_xyz();
+    uncorrected_profile(&RgbSpace::srgb(), "colorprobe pass-through (temporary)")
+}
+
+/// A profile that only tells Windows which primaries and white the display
+/// has (`claimed`), and corrects nothing: identity matrix and curves.
+pub fn uncorrected_profile(claimed: &RgbSpace, description: &str) -> DisplayProfile {
+    let s = claimed.rgb_to_xyz();
     DisplayProfile {
-        description: "colorprobe pass-through (temporary)".into(),
+        description: description.into(),
         copyright: "Made with colorprobe".into(),
         red: xyz_of_column(&s, 0),
         green: xyz_of_column(&s, 1),
         blue: xyz_of_column(&s, 2),
-        white: D65.to_xyz(1.0),
+        white: claimed.white.to_xyz(1.0),
         luminance: 100.0,
         tone: ToneCurve::Srgb,
         mhc2: Mhc2 {
@@ -343,7 +349,7 @@ pub fn passthrough_profile() -> DisplayProfile {
             lut_size: LUT_SIZE as u32,
             luts: std::array::from_fn(|_| (0..LUT_SIZE).map(|i| i as f64 / (LUT_SIZE - 1) as f64).collect()),
         },
-        note: Some("{'Generator':'colorprobe','Purpose':'pass-through for measuring the bare panel'}".into()),
+        note: Some("{'Generator':'colorprobe','Purpose':'temporary, for measuring without a correction'}".into()),
     }
 }
 

@@ -106,6 +106,9 @@ fn results(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
     insight_list(ui, &last.insights);
 
+    channel_lux(last.measurement.xyz, ui);
+    ui.add_space(4.0);
+
     let paper = ambient::paper_white_nits(lux);
     if BRIGHTNESS_RANGE.contains(&paper) {
         let aims_for_it = app.cal_steps.adjust_white && app.cal_steps.target_nits == Some(paper.round());
@@ -128,6 +131,40 @@ fn results(app: &mut App, ui: &mut Ui) {
 
     ui.add_space(8.0);
     ui.collapsing("Earlier readings", |ui| history(&mut app.ambient, ui));
+}
+
+/// The reading split over the channels of sRGB, or of a wider space if the
+/// light is too colorful for sRGB.
+fn channel_lux(light: Xyz, ui: &mut Ui) {
+    let Some(paint) = LightPaint::smallest_space(light, light, false) else { return };
+    let space = paint.space;
+    ui.strong(format!("Lux per {} channel", space.name));
+    egui::Grid::new("channel_lux").striped(true).show(ui, |ui| {
+        for h in ["", "Red", "Green", "Blue", "Total"] {
+            ui.strong(h);
+        }
+        ui.end_row();
+
+        ui.label("Share of the lux").on_hover_text(
+            "How much each channel adds to the total. Green dominates and blue is small even in white light, \
+             because the eye is most sensitive to green.",
+        );
+        for v in space.luminance_shares(light) {
+            ui.monospace(format!("{v:.1}"));
+        }
+        ui.monospace(format!("{:.1}", light.y));
+        ui.end_row();
+
+        ui.label("Same as white light of").on_hover_text(
+            "The lux of neutral (D65) white light with this much red, green or blue in it. Equal numbers mean \
+             neutral light. These are the linear color values times a brightness, as 3D renderers use them.",
+        );
+        for v in space.linear_rgb(light, 1.0) {
+            ui.monospace(format!("{v:.1}"));
+        }
+        ui.label("–");
+        ui.end_row();
+    });
 }
 
 /// The last reading's light as paint for a multiply layer.

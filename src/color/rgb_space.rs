@@ -175,6 +175,15 @@ impl RgbSpace {
         self.xyz_to_rgb().apply(xyz.scaled(1.0 / white_y).to_array())
     }
 
+    /// How much of the luminance (or lux) of `xyz` each channel provides. The
+    /// three add up to `xyz.y`. Very unequal, because the eye is far more
+    /// sensitive to green than to blue.
+    pub fn luminance_shares(&self, xyz: Xyz) -> [f64; 3] {
+        let of_white = self.rgb_to_xyz().0[1];
+        let linear = self.linear_rgb(xyz, 1.0);
+        std::array::from_fn(|i| of_white[i] * linear[i])
+    }
+
     /// Whether a chromaticity lies inside this space's gamut triangle.
     pub fn contains(&self, xy: Xy) -> bool {
         // Brightness doesn't matter for "inside the triangle", so use Y = 1.
@@ -207,6 +216,16 @@ mod tests {
         // White maps to Y = 1.
         let w = m.apply([1.0, 1.0, 1.0]);
         assert!((w[1] - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn luminance_shares_add_up() {
+        // A warm lamp at 172.2 lux.
+        let shares = RgbSpace::srgb().luminance_shares(Xyz { x: 184.501, y: 172.232, z: 65.798 });
+        assert!((shares.iter().sum::<f64>() - 172.232).abs() < 1e-9);
+        for (got, want) in shares.into_iter().zip([63.8, 105.1, 3.2]) {
+            assert!((got - want).abs() < 0.1, "{shares:?}");
+        }
     }
 
     #[test]

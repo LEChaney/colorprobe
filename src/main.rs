@@ -351,6 +351,10 @@ fn measure_ambient(count: usize) -> Result<()> {
             println!("  {}: {}", insight.heading, insight.text);
         }
         if let Some(paint) = LightPaint::smallest_space(m.xyz, m.xyz, false) {
+            let [r, g, b] = paint.space.luminance_shares(m.xyz);
+            let [wr, wg, wb] = paint.space.linear_rgb(m.xyz, 1.0);
+            println!("  Lux per {} channel: red {r:.1}, green {g:.1}, blue {b:.1}", paint.space.name);
+            println!("  Same as white light of: red {wr:.1}, green {wg:.1}, blue {wb:.1} lux");
             let ([r, g, b], [lr, lg, lb]) = (paint.encoded8(), paint.linear());
             println!(
                 "  As paint for a multiply layer: {} {r}, {g}, {b} (linear {lr:.4}, {lg:.4}, {lb:.4})",

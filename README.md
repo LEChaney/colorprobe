@@ -113,6 +113,8 @@ colorprobe measure [--ccss FILE] [--rgb 255,0,0] [--count N] [--ms 200]
 colorprobe explain [TOPIC]      read an explanation in the terminal
 colorprobe displays             each display's color mode, EDID, DXGI colorimetry and profiles
 colorprobe profile FILE         what a display profile contains (primaries, vcgt, MHC2 matrix and curves)
+colorprobe preset-test NAME [--display DISPLAY2] [--ccss FILE]
+                                sRGB accuracy of the monitor preset you selected, with no profile, ACM off and on
 colorprobe ramp [--from R,G,B] [--to R,G,B] [--steps N]
                                 step through 8-bit colors and flag codes whose color jumps
 colorprobe web-probe [--suites sdr,gamut,hdr,images] [--area 0.1] [--port 8723]

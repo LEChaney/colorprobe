@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 
 mod calibrate;
 mod display_test;
+mod preset_test;
 mod web_test;
 
 use colorprobe::device::measure::MeasureSettings;
@@ -70,6 +71,18 @@ enum Command {
         /// the display's default (e.g. a deliberately wrong one), then undo.
         #[arg(long)]
         test_profile: Option<String>,
+    },
+    /// Measure one of the monitor's own color presets the way an uncalibrated
+    /// user gets it: sRGB accuracy with no profile, ACM off and on. Select
+    /// the preset on the monitor first. Profiles and ACM are restored after.
+    PresetTest {
+        /// What to call the preset in the results, e.g. sRGB.
+        preset: String,
+        #[arg(long)]
+        ccss: Option<PathBuf>,
+        /// The display to test (e.g. DISPLAY2, as `displays` lists it).
+        #[arg(long)]
+        display: Option<String>,
     },
     /// Step through 8-bit colors and flag codes whose color jumps (banding,
     /// contour lines). Uses the patch window, fullscreen.
@@ -193,6 +206,7 @@ fn main() -> Result<()> {
             };
             calibrate::run(ccss.as_deref(), Targets { white, tone }, skip_baseline, display.as_deref())
         }
+        Command::PresetTest { preset, ccss, display } => preset_test::run(ccss.as_deref(), &preset, display.as_deref()),
         Command::Ramp { ccss, from, to, steps } => display_test::ramp(ccss.as_deref(), from, to, steps),
         Command::Patches { ccss, colors } => {
             let list = colors

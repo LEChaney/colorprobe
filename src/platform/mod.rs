@@ -172,6 +172,20 @@ pub fn profile_setup(device_name: &str) -> Option<ProfileSetup> {
     }
 }
 
+/// Is the graphics card's gamma ramp (where `vcgt` calibration curves go)
+/// a straight line? `None` if it can't be read.
+pub fn gamma_ramp_is_linear(device_name: &str) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        windows::gamma_ramp_is_linear(device_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_name;
+        None
+    }
+}
+
 /// Where installed color profiles live.
 pub fn color_directory() -> PathBuf {
     let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);

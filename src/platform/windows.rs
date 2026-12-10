@@ -331,17 +331,29 @@ pub fn remove_profiles(device_name: &str) -> Result<ProfileSetup, String> {
         .map_err(|e| format!("could not remove {name}: {e}"))
     };
     let mut removed: Vec<String> = Vec::new();
+    // If one can't be removed, put back those already gone.
+    let undo = |removed: &[String], error: String| {
+        let setup = ProfileSetup {
+            per_user: before.per_user,
+            default_profile: removed.first().cloned(),
+            profiles: removed.to_vec(),
+        };
+        match restore_profiles(device_name, &setup) {
+            Ok(()) => error,
+            Err(e) => format!("{error}; and {e} (removed: {removed:?})"),
+        }
+    };
     for _ in 0..64 {
         let Some(current) = profile_setup(device_name).and_then(|s| s.default_profile) else { break };
         if removed.contains(&current) {
             break; // Windows keeps reporting it; don't loop forever
         }
-        remove(&current)?;
+        remove(&current).map_err(|e| undo(&removed, e))?;
         removed.push(current);
     }
     let rest: Vec<String> = before.profiles.iter().filter(|n| !removed.contains(n)).cloned().collect();
     for name in rest {
-        remove(&name)?;
+        remove(&name).map_err(|e| undo(&removed, e))?;
         removed.push(name);
     }
     Ok(ProfileSetup {
@@ -370,6 +382,27 @@ pub fn restore_profiles(device_name: &str, setup: &ProfileSetup) -> Result<(), S
         add(d, true)?;
     }
     Ok(())
+}
+
+/// Read the GDI gamma ramp and compare it with a straight line.
+pub fn gamma_ramp_is_linear(device_name: &str) -> Option<bool> {
+    use windows::Win32::Graphics::Gdi::{CreateDCW, DeleteDC};
+    use windows::Win32::UI::ColorSystem::GetDeviceGammaRamp;
+    /// Straight ramps end at 0xFFFF or 0xFF00 depending on who wrote them.
+    const TOLERANCE: i32 = 0x180;
+    let mut ramp = [[0u16; 256]; 3];
+    let name = HSTRING::from(device_name);
+    // SAFETY: the DC is deleted below; the ramp buffer has the documented size.
+    let ok = unsafe {
+        let dc = CreateDCW(&name, &name, None, None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let ok = GetDeviceGammaRamp(dc, ramp.as_mut_ptr().cast()).as_bool();
+        let _ = DeleteDC(dc);
+        ok
+    };
+    ok.then(|| ramp.iter().all(|c| c.iter().enumerate().all(|(i, &v)| (i32::from(v) - i as i32 * 257).abs() <= TOLERANCE)))
 }
 
 /// Ask Windows not to turn the display off while this thread runs.

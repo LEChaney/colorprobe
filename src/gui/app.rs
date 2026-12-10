@@ -20,6 +20,7 @@ use crate::color::xyz::Xyz;
 use crate::device::Identity;
 use crate::device::eeprom::SensorCurves;
 use crate::device::measure::MeasureSettings;
+use crate::color::gamut::Triangle;
 use crate::explain::accuracy::{self, SpaceResult, TestSpace};
 use crate::explain::display_check::DisplayCheck;
 use crate::explain::reading::{self, Insight};
@@ -148,6 +149,9 @@ pub struct App {
     next_tag: u64,
     pub check: Option<CheckRun>,
     pub last_check: Option<DisplayCheck>,
+    /// The native gamut measured last, by a display check or a calibration,
+    /// and the GDI name of its display.
+    native_gamut: Option<(String, Triangle)>,
     /// Correction files ranked by how well they fit the last check's primaries.
     pub ccss_ranking: Vec<ccss_match::Candidate>,
     /// The correction file shown in the Sensor tab's spectrum viewer.
@@ -159,6 +163,8 @@ pub struct App {
     pub last_accuracy_mode: Option<ColorMode>,
     /// Measured together with `last_accuracy`.
     pub last_tone: Option<ToneCurve>,
+    /// The gamut to draw with `last_accuracy`, and its label.
+    pub last_accuracy_gamut: Option<(Triangle, &'static str)>,
     /// `last_accuracy` is the "after" check of a calibration.
     pub accuracy_from_calibration: bool,
     /// Scroll to the accuracy results in the next frame.
@@ -222,6 +228,7 @@ impl App {
             reference_spaces: vec![
                 (RgbSpace::srgb(), Color32::from_rgb(30, 30, 30)),
                 (RgbSpace::display_p3(), Color32::from_rgb(200, 60, 0)),
+                (RgbSpace::adobe_rgb(), Color32::from_rgb(130, 30, 130)),
                 (RgbSpace::rec2020(), Color32::from_rgb(40, 70, 200)),
             ],
             device: DeviceState::Busy("Connecting…".into()),
@@ -242,12 +249,14 @@ impl App {
             next_tag: 1,
             check: None,
             last_check: None,
+            native_gamut: None,
             ccss_ranking: Vec::new(),
             spectrum_file: None,
             accuracy_selected: [true; 4],
             last_accuracy: Vec::new(),
             last_accuracy_mode: None,
             last_tone: None,
+            last_accuracy_gamut: None,
             accuracy_from_calibration: false,
             show_accuracy: false,
             hdr_ladder_report: None,
@@ -420,6 +429,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
                         self.info = Some(format!("Calibration finished. Report saved to {}", txt.display()));
                     }
                 }
+                let gamut = flow.native_gamut();
                 // Any older results were measured through the previous profile.
                 if let Some(after) = flow.accuracy_after().cloned() {
                     self.last_accuracy = vec![after];
@@ -430,6 +440,8 @@ Cancelled: the previous profile is the default again.", flow.report()));
                     self.show_accuracy = true;
                 }
                 self.display_cal = None;
+                self.remember_gamut(gamut);
+                self.last_accuracy_gamut = self.gamut_to_show();
                 self.display_cal_report = Some(report);
                 self.patch.color = PatchColor::ScRgb([1.0, 1.0, 1.0]);
             }
@@ -539,6 +551,32 @@ Cancelled: the previous profile is the default again.", flow.report()));
         self.abort_display_calibration();
         self.restore_acm();
         self.restore_profiles();
+    }
+
+    /// Keep a native gamut just measured on the patch window's display.
+    fn remember_gamut(&mut self, gamut: Option<Triangle>) {
+        if let (Some(display), Some(gamut)) = (&self.patch.display, gamut) {
+            self.native_gamut = Some((display.device_name.clone(), gamut));
+        }
+    }
+
+    /// The measured native gamut of the patch window's display. Not that of
+    /// another display measured earlier.
+    pub fn measured_gamut(&self) -> Option<Triangle> {
+        let device = &self.patch.display.as_ref()?.device_name;
+        self.native_gamut.as_ref().filter(|(d, _)| d == device).map(|(_, gamut)| *gamut)
+    }
+
+    /// The gamut to draw for the patch window's display, and its label: as
+    /// measured, or else as the display reports it to apps.
+    pub fn gamut_to_show(&self) -> Option<(Triangle, &'static str)> {
+        if let Some(gamut) = self.measured_gamut() {
+            return Some((gamut, "this display"));
+        }
+        let device = &self.patch.display.as_ref()?.device_name;
+        let (_, sources) = self.color_sources.as_ref().filter(|(d, _)| d == device)?;
+        let d = sources.dxgi.as_ref()?;
+        Some((Triangle { red: d.red, green: d.green, blue: d.blue }, "this display (as reported)"))
     }
 
     /// The last sRGB accuracy result, if the last test included sRGB.
@@ -737,6 +775,8 @@ Cancelled: the previous profile is the default again.", flow.report()));
     }
 
     fn on_check_step(&mut self, xyz: Xyz) {
+        let native = self.measured_gamut();
+        let gamut_to_show = self.gamut_to_show();
         let Some(run) = self.check.as_mut() else { return };
         run.results.push(xyz);
         run.step += 1;
@@ -765,7 +805,6 @@ Cancelled: the previous profile is the default again.", flow.report()));
             return;
         }
         if matches!(run.kind, RunKind::NoProfile) {
-            let native = self.last_check.as_ref().and_then(DisplayCheck::triangle);
             let without = accuracy::evaluate(TestSpace::Srgb8, &run.results, native.as_ref());
             self.check = None;
             self.restore_profiles();
@@ -776,13 +815,13 @@ Cancelled: the previous profile is the default again.", flow.report()));
             let per_space = accuracy::test_patches(TestSpace::Srgb8).len();
             let (colors, grays) = run.results.split_at(run.results.len().min(per_space * spaces.len()));
             self.last_tone = tone_curve::evaluate(run.mode == Some(ColorMode::Hdr), grays);
-            let native = self.last_check.as_ref().and_then(DisplayCheck::triangle);
             self.last_accuracy = spaces
                 .iter()
                 .zip(colors.chunks(per_space))
                 .map(|(space, results)| accuracy::evaluate(*space, results, native.as_ref()))
                 .collect();
             self.last_accuracy_mode = run.mode;
+            self.last_accuracy_gamut = gamut_to_show;
             self.accuracy_from_calibration = false;
             self.accuracy_view = 0;
             self.check = None;
@@ -792,6 +831,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
         let check = DisplayCheck::from_native_results(&run.results, run.mode);
         self.ccss_ranking = self.rank_corrections(&check);
         self.white_reference = Some(check.white);
+        self.remember_gamut(check.triangle());
         self.last_check = Some(check);
         self.check = None;
         self.restore_acm();

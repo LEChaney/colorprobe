@@ -596,7 +596,7 @@ fn accuracy_section(app: &mut App, ui: &mut Ui) {
         // About 1.3 s per patch (settle + 200 ms integration + dark re-measure).
         let patches = n * 15 + app.tone_patches().len();
         ui.small(format!("{patches} patches, about {} s", patches * 13 / 10));
-        if app.last_check.is_none() {
+        if app.measured_gamut().is_none() {
             ui.small("(no native gamut measured yet)");
         }
     });
@@ -697,14 +697,13 @@ fn accuracy_diagram(app: &App, result: &SpaceResult, ui: &mut Ui) {
     // White comes first in the patches: draw it last, on top of the grays.
     let markers: Vec<Marker> = result.patches.iter().rev().flat_map(markers_of).collect();
     let near_white: Vec<Marker> = result.patches.iter().rev().filter(|p| p.patch.gray).flat_map(markers_of).collect();
-    let native = app.last_check.as_ref().and_then(display_check::DisplayCheck::triangle);
     diagram::show(
         ui,
         &DiagramContent {
             locus: &app.explain.locus,
             observer: &app.explain.observer,
             spaces: &app.reference_spaces,
-            native: native.map(|t| (t, "this display")),
+            native: app.last_accuracy_gamut,
             markers: &markers,
             near_white: &near_white,
         },

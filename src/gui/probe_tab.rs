@@ -433,14 +433,13 @@ fn diagram_with_history(app: &App, ui: &mut Ui) {
             color: Color32::BLACK,
         });
     }
-    let native = app.last_check.as_ref().and_then(|c| c.triangle());
     diagram::show(
         ui,
         &DiagramContent {
             locus: &app.explain.locus,
             observer: &app.explain.observer,
             spaces: &app.reference_spaces,
-            native: native.map(|t| (t, "this display")),
+            native: app.gamut_to_show(),
             markers: &markers,
             near_white: &[],
         },

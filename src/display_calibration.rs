@@ -30,6 +30,7 @@ use crate::color::patch_color::PatchColor;
 use crate::color::temperature::D65;
 use crate::color::white_balance::{HdrLevel, WhiteBalance};
 use crate::color::xyz::{Xy, Xyz};
+use crate::color::gamut::Triangle;
 use crate::explain::accuracy::{self, SpaceResult, TestSpace};
 use crate::explain::tone_curve::{SDR_CODES, ToneCurve};
 use crate::platform::{self, ColorMode, DisplayInfo};
@@ -394,6 +395,16 @@ impl Flow {
     /// sRGB accuracy measured through the new profile, once the run is done.
     pub fn accuracy_after(&self) -> Option<&SpaceResult> {
         self.after.as_ref()
+    }
+
+    /// The panel's own primaries, once measured.
+    pub fn native_gamut(&self) -> Option<Triangle> {
+        let [red, green, blue] = match (&self.model, &self.hdr_model) {
+            (Some(m), _) => m.primaries.map(|p| p.xy()),
+            (_, Some(m)) => m.primaries,
+            _ => return None,
+        };
+        Some(Triangle { red: red?, green: green?, blue: blue? })
     }
 
     /// The tone curve measured through the new profile, once the run is done.

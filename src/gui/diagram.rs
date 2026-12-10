@@ -161,8 +161,6 @@ pub fn show(ui: &mut Ui, content: &DiagramContent<'_>) {
     for (space, color) in content.spaces {
         let pts = [space.red, space.green, space.blue].map(|p| map.to_screen(p)).to_vec();
         painter.add(Shape::closed_line(pts, Stroke::new(1.5, *color)));
-        let label_pos = map.to_screen(space.green) + Vec2::new(4.0, -2.0);
-        painter.text(label_pos, Align2::LEFT_BOTTOM, space.name, small.clone(), *color);
     }
 
     // Measured native gamut.
@@ -173,7 +171,23 @@ pub fn show(ui: &mut Ui, content: &DiagramContent<'_>) {
             tri.vertices().map(|p| map.to_screen(p)).to_vec(),
             Stroke::new(1.0, Color32::BLACK),
         ));
-        painter.text(map.to_screen(tri.red) + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, label, small.clone(), text_color);
+        painter.text(map.to_screen(tri.red) + Vec2::new(8.0, -2.0), Align2::LEFT_BOTTOM, label, small.clone(), text_color);
+    }
+
+    // Names of the spaces, at their green corners, where they differ most.
+    let greens: Vec<Xy> = content.spaces.iter().map(|(s, _)| s.green).chain(content.native.map(|(t, _)| t.green)).collect();
+    for (space, color) in content.spaces {
+        let galley = painter.layout_no_wrap(space.name.to_owned(), small.clone(), *color);
+        let size = galley.size();
+        // To the left if another corner would be under the label.
+        let crowded = greens.iter().any(|g| {
+            let d = map.to_screen(*g) - map.to_screen(space.green);
+            d.x > 1.0 && d.x < size.x && d.y.abs() < 2.0 * size.y
+        });
+        let dx = if crowded { -size.x - 6.0 } else { 6.0 };
+        let at = map.to_screen(space.green) + Vec2::new(dx, -size.y - 2.0);
+        painter.rect_filled(Rect::from_min_size(at, size).expand(2.0), 3.0, Color32::from_white_alpha(200));
+        painter.galley(at, galley, *color);
     }
 
     // D65 cross.

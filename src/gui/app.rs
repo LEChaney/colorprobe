@@ -23,6 +23,7 @@ use crate::device::measure::MeasureSettings;
 use crate::explain::accuracy::{self, SpaceResult, TestSpace};
 use crate::explain::display_check::DisplayCheck;
 use crate::explain::reading::{self, Insight};
+use crate::explain::tone_curve::{self, ToneCurve};
 use crate::platform::{self, ColorMode, DisplayInfo};
 use crate::session::{Measurement, UnlockPolicy};
 
@@ -156,6 +157,8 @@ pub struct App {
     pub last_accuracy: Vec<SpaceResult>,
     /// The display's color mode during the last accuracy test.
     pub last_accuracy_mode: Option<ColorMode>,
+    /// Measured together with `last_accuracy`.
+    pub last_tone: Option<ToneCurve>,
     /// `last_accuracy` is the "after" check of a calibration.
     pub accuracy_from_calibration: bool,
     /// Scroll to the accuracy results in the next frame.
@@ -244,6 +247,7 @@ impl App {
             accuracy_selected: [true; 4],
             last_accuracy: Vec::new(),
             last_accuracy_mode: None,
+            last_tone: None,
             accuracy_from_calibration: false,
             show_accuracy: false,
             hdr_ladder_report: None,
@@ -419,6 +423,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
                 // Any older results were measured through the previous profile.
                 if let Some(after) = flow.accuracy_after().cloned() {
                     self.last_accuracy = vec![after];
+                    self.last_tone = flow.tone_after().cloned();
                     self.last_accuracy_mode = mode;
                     self.accuracy_view = 0;
                     self.accuracy_from_calibration = true;
@@ -476,7 +481,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
         if spaces.is_empty() {
             return;
         }
-        let steps = spaces
+        let mut steps: Vec<(String, PatchColor)> = spaces
             .iter()
             .flat_map(|space| {
                 accuracy::test_patches(*space)
@@ -484,8 +489,18 @@ Cancelled: the previous profile is the default again.", flow.report()));
                     .map(move |p| (format!("{} {}", space.short_name(), p.name), p.color))
             })
             .collect();
+        steps.extend(self.tone_patches());
         let mode = self.patch.display.as_ref().map(|d| d.mode);
         self.start_run(RunKind::Accuracy(spaces), steps, Duration::from_millis(1500), mode);
+    }
+
+    /// The grays an accuracy test adds for the tone curve: PQ levels in HDR.
+    pub fn tone_patches(&self) -> Vec<(String, PatchColor)> {
+        match self.patch.display.as_ref().filter(|d| d.mode == ColorMode::Hdr) {
+            // HDR levels can't be asked for without knowing SDR white.
+            Some(d) => d.sdr_white_nits.map_or(Vec::new(), |white| tone_curve::patches(Some(white))),
+            None => tone_curve::patches(None),
+        }
     }
 
     fn start_run(&mut self, kind: RunKind, steps: Vec<(String, PatchColor)>, settle: Duration, mode: Option<ColorMode>) {
@@ -758,11 +773,13 @@ Cancelled: the previous profile is the default again.", flow.report()));
             return;
         }
         if let RunKind::Accuracy(spaces) = &run.kind {
-            let per_space = run.results.len() / spaces.len().max(1);
+            let per_space = accuracy::test_patches(TestSpace::Srgb8).len();
+            let (colors, grays) = run.results.split_at(run.results.len().min(per_space * spaces.len()));
+            self.last_tone = tone_curve::evaluate(run.mode == Some(ColorMode::Hdr), grays);
             let native = self.last_check.as_ref().and_then(DisplayCheck::triangle);
             self.last_accuracy = spaces
                 .iter()
-                .zip(run.results.chunks(per_space))
+                .zip(colors.chunks(per_space))
                 .map(|(space, results)| accuracy::evaluate(*space, results, native.as_ref()))
                 .collect();
             self.last_accuracy_mode = run.mode;

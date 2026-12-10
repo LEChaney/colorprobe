@@ -13,9 +13,11 @@ use crate::color::xyz::{Xy, Xyz};
 use crate::explain::color_source::{self, DisplaySources};
 use crate::explain::accuracy::{self, PatchResult, SpaceResult, TestSpace};
 use crate::explain::display_check;
+use crate::explain::tone_curve::{Kind, ToneCurve};
 
 use super::app::App;
 use super::diagram::{self, DiagramContent, Marker};
+use super::tone_chart;
 use crate::color::white_balance::{Advice, WhiteBalance};
 use super::probe_tab::{acm_toggle, insight_list};
 
@@ -566,7 +568,8 @@ fn accuracy_section(app: &mut App, ui: &mut Ui) {
     ui.heading("2. Color space accuracy");
     ui.label(
         "Shows 15 colors from each chosen color space (white, grays, primaries, secondaries and \
-         muted colors) and measures how close each lands to what the space defines. This tests \
+         muted colors) and measures how close each lands to what the space defines, then a series \
+         of grays for the tone curve (up to 1000 cd/m² in HDR). This tests \
          the whole chain: the app's output, Windows color management and the display. sRGB is \
          sent as ordinary 8-bit values, like most apps; the wide spaces go as scRGB, like \
          color-managed wide-gamut apps.",
@@ -591,7 +594,8 @@ fn accuracy_section(app: &mut App, ui: &mut Ui) {
             app.request_run(super::app::PendingRun::AccuracyTest);
         }
         // About 1.3 s per patch (settle + 200 ms integration + dark re-measure).
-        ui.small(format!("{} patches, about {} s", n * 15, n * 15 * 13 / 10));
+        let patches = n * 15 + app.tone_patches().len();
+        ui.small(format!("{patches} patches, about {} s", patches * 13 / 10));
         if app.last_check.is_none() {
             ui.small("(no native gamut measured yet)");
         }
@@ -624,6 +628,26 @@ fn accuracy_section(app: &mut App, ui: &mut Ui) {
         insight_list(&mut cols[1], &accuracy::summarize(&result));
     });
     patch_table(&result, ui);
+    tone_section(app, ui);
+}
+
+/// The tone curves measured with the accuracy results, side by side.
+fn tone_section(app: &App, ui: &mut Ui) {
+    let Some(tone) = &app.last_tone else { return };
+    let mut curves = vec![tone.clone()];
+    // In HDR, ordinary apps have their own curve: the sRGB test's grays show it.
+    if tone.kind == Kind::Hdr {
+        curves.extend(app.last_accuracy.iter().find_map(ToneCurve::from_srgb_test));
+    }
+    ui.add_space(8.0);
+    ui.separator();
+    ui.heading("Tone curve: does each gray give the right amount of light?");
+    ui.columns(2, |cols| {
+        for (curve, col) in curves.iter().zip(cols.iter_mut()) {
+            tone_chart::show(col, curve);
+            insight_list(col, &[curve.summarize()]);
+        }
+    });
 }
 
 /// One row per space: average and worst ΔE.
@@ -685,7 +709,7 @@ fn accuracy_diagram(app: &App, result: &SpaceResult, ui: &mut Ui) {
             near_white: &near_white,
         },
     );
-    ui.small("Hollow: where the color should be. Filled: where it was measured.");
+    ui.small("Hollow: where the color should be. Filled: where it was measured. White and all grays share one target, D65: they differ only in brightness, which the tone curve below checks.");
 }
 
 fn patch_table(result: &SpaceResult, ui: &mut Ui) {

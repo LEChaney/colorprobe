@@ -31,12 +31,12 @@ use crate::color::temperature::D65;
 use crate::color::white_balance::{HdrLevel, WhiteBalance};
 use crate::color::xyz::{Xy, Xyz};
 use crate::explain::accuracy::{self, SpaceResult, TestSpace};
+use crate::explain::tone_curve::{SDR_CODES, ToneCurve};
 use crate::platform::{self, ColorMode, DisplayInfo};
 
 /// Signal levels (8-bit) measured for each channel of the bare panel.
 const LEVELS: [u8; 19] = [8, 16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 255];
 /// Gray levels checked after calibrating.
-const GRAYS: [u8; 10] = [26, 51, 77, 102, 128, 153, 179, 204, 230, 255];
 /// Time for Windows to load a newly associated profile.
 pub const PROFILE_SETTLE: Duration = Duration::from_secs(4);
 /// Time for the monitor to settle after the last slider change.
@@ -124,6 +124,8 @@ pub struct Flow {
     baseline: Option<SpaceResult>,
     /// sRGB accuracy through the finished profile.
     after: Option<SpaceResult>,
+    /// Grays through the finished profile.
+    tone: Option<ToneCurve>,
     model: Option<NativeModel>,
     first: Option<Mat3>,
     target: Option<Mat3>,
@@ -195,6 +197,7 @@ impl Flow {
             hdr_level: None,
             baseline: None,
             after: None,
+            tone: None,
             model: None,
             first: None,
             target: None,
@@ -319,7 +322,7 @@ impl Flow {
                 let wait = self.install_as_default(&name, &profile)?;
                 self.phase = Phase::After;
                 let mut patches = srgb_patches();
-                patches.extend(GRAYS.iter().map(|&l| (format!("gray {l}"), PatchColor::Untagged8([l; 3]))));
+                patches.extend(SDR_CODES.iter().map(|&l| (format!("gray {l}"), PatchColor::Untagged8([l; 3]))));
                 Ok(Some(Batch {
                     title: "After: sRGB accuracy and gray ramp",
                     patches,
@@ -329,13 +332,14 @@ impl Flow {
             }
             Phase::After => {
                 let n = accuracy::test_patches(TestSpace::Srgb8).len();
-                if readings.len() < n + GRAYS.len() {
+                if readings.len() < n + SDR_CODES.len() {
                     return Err("missing readings".into());
                 }
                 let after = accuracy::evaluate(TestSpace::Srgb8, &readings[..n], None);
                 let grays: Vec<(f64, Xyz)> =
-                    GRAYS.iter().zip(&readings[n..]).map(|(&l, &xyz)| (f64::from(l) / 255.0, xyz)).collect();
+                    SDR_CODES.iter().zip(&readings[n..]).map(|(&l, &xyz)| (f64::from(l) / 255.0, xyz)).collect();
                 self.finish(&after, &grays);
+                self.tone = ToneCurve::sdr(self.targets.tone, &grays);
                 self.after = Some(after);
                 Ok(None)
             }
@@ -390,6 +394,11 @@ impl Flow {
     /// sRGB accuracy measured through the new profile, once the run is done.
     pub fn accuracy_after(&self) -> Option<&SpaceResult> {
         self.after.as_ref()
+    }
+
+    /// The tone curve measured through the new profile, once the run is done.
+    pub fn tone_after(&self) -> Option<&ToneCurve> {
+        self.tone.as_ref()
     }
 
     /// The state of white while the user adjusts it on the monitor; `None`
@@ -743,6 +752,7 @@ impl Flow {
                 let grays: Vec<(f64, Xyz)> = hdr::LADDER.iter().copied().zip(readings[n..n + n_ladder].iter().copied()).collect();
                 let colors = &readings[n + n_ladder..n + n_ladder + 3];
                 self.finish_hdr(&after, &grays, colors);
+                self.tone = Some(ToneCurve::hdr(&grays));
                 self.after = Some(after);
                 Ok(None)
             }

@@ -16,6 +16,7 @@ use crate::explain::display_check;
 
 use super::app::App;
 use super::diagram::{self, DiagramContent, Marker};
+use crate::color::white_balance::{Advice, WhiteBalance};
 use super::probe_tab::{acm_toggle, insight_list};
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -64,6 +65,7 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
     use crate::platform::ColorMode;
     let mode = app.patch.display.as_ref().map(|d| d.mode);
     let hdr = mode == Some(ColorMode::Hdr);
+    let built_in = app.patch.display.as_ref().is_some_and(|d| d.built_in);
 
     ui.heading("Calibrate");
     if hdr {
@@ -108,11 +110,19 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
         ui.checkbox(&mut app.cal_steps.skip_baseline, "Skip the \"before\" accuracy check");
         ui.add_enabled(
             d65,
-            egui::Checkbox::new(&mut app.cal_steps.adjust_white, "Adjust white and brightness with the display's own sliders first"),
+            egui::Checkbox::new(
+                &mut app.cal_steps.adjust_white,
+                if built_in {
+                    "Set the screen's brightness first"
+                } else {
+                    "Adjust white and brightness with the display's own sliders first"
+                },
+            ),
         )
         .on_hover_text(
-            "For monitors with red, green and blue gain sliders. A live readout shows which one to move. \
-             The less white the profile has to correct, the more of the signal's levels are left for \
+            "A live readout shows which control to move. Monitors with red, green and blue gain \
+             sliders gain most: the less white the profile has to correct, the more of the signal's \
+             levels are left for \
              smooth gradients. Not needed if white is already close to D65.",
         );
         if app.cal_steps.adjust_white && d65 {
@@ -172,59 +182,33 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
 
 /// The live readout while the user balances white on the monitor.
 fn white_adjustment(app: &mut App, ui: &mut Ui) {
-    use crate::color::white_balance::Advice;
-
     let Some(flow) = app.display_cal.as_ref() else { return };
     let Some(balance) = flow.white_balance().copied() else { return };
     let (hdr_level, slider) = (flow.hdr_level(), flow.brightness_slider());
+    let (built_in, instructions) = (flow.built_in(), flow.adjustment_steps());
     let good = Color32::from_rgb(40, 160, 60);
     let work = Color32::from_rgb(230, 160, 40);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.heading("Adjust white and brightness on the display");
+        for (i, step) in instructions.iter().enumerate() {
+            ui.label(format!("{}. {step}", i + 1));
+        }
+        ui.add_space(4.0);
+        let headline = |ui: &mut Ui, text: String, done: bool| {
+            ui.label(RichText::new(text).size(22.0).strong().color(if done { good } else { work }));
+        };
         if let Some(level) = hdr_level {
-            ui.label(
-                "1. Display brightness: a laptop's usual brightness slider, or the monitor's own setting. HDR asks \
-                 for exact amounts of light, so this should reach 100%; often that means the maximum.\n\
-                 2. Red, green and blue gain, if your monitor has them in HDR mode. Built-in screens don't: skip \
-                 this, and the profile corrects white.\n\
-                 3. SDR content brightness, in Settings → System → Display → HDR: how bright ordinary apps are. \
-                 You can also change this one after calibrating.",
-            );
-            ui.add_space(4.0);
-            let color = if level.on_target() { good } else { work };
-            ui.label(RichText::new(level.summary()).size(22.0).strong().color(color));
-        } else {
-            ui.label(
-                "Use the red, green and blue gain sliders in the monitor's menu or its software. Make one small \
-                 change, then wait for the readout to follow (a second or two). Set brightness here too. Lowering a \
-                 channel dims white a little, so raise the brightness if you need it back.",
-            );
-            ui.add_space(4.0);
+            headline(ui, level.summary(built_in), level.on_target());
         }
-        let color = if balance.close_enough() { good } else { work };
-        ui.label(RichText::new(balance.summary()).size(22.0).strong().color(color));
+        if !built_in {
+            headline(ui, balance.summary(), balance.close_enough());
+        }
         if let Some(brightness) = balance.brightness_summary(slider) {
-            let color = if balance.brightness_error().is_none() { good } else { work };
-            ui.label(RichText::new(brightness).size(22.0).strong().color(color));
+            headline(ui, brightness, balance.brightness_error().is_none());
         }
-        egui::Grid::new("white_balance").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
-            for ((name, excess), advice) in ["Red", "Green", "Blue"].iter().zip(balance.excess).zip(balance.advice()) {
-                ui.label(*name);
-                // A full bar is 20% too strong.
-                ui.add(
-                    egui::ProgressBar::new((excess / 0.2).min(1.0) as f32)
-                        .desired_width(220.0)
-                        .text(format!("{:.1}% too strong", excess * 100.0))
-                        .fill(if advice == Advice::Keep { good } else { work }),
-                );
-                ui.label(match advice {
-                    Advice::Keep => "leave",
-                    Advice::LowerSlightly => "lower slightly",
-                    Advice::Lower => "lower",
-                });
-                ui.end_row();
-            }
-        });
+        if !built_in {
+            channel_bars(&balance, good, work, ui);
+        }
         if let Some(xy) = balance.white.xy() {
             ui.label(format!(
                 "White {:.4}, {:.4} (D65 is 0.3127, 0.3290), Δu′v′ {:.4}, {:.0} cd/m²",
@@ -243,6 +227,28 @@ fn white_adjustment(app: &mut App, ui: &mut Ui) {
         } else {
             "Don't change the monitor's settings after this: the profile only fits the settings it was made with."
         });
+    });
+}
+
+/// How much too strong each color channel is.
+fn channel_bars(balance: &WhiteBalance, good: Color32, work: Color32, ui: &mut Ui) {
+    egui::Grid::new("white_balance").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+        for ((name, excess), advice) in ["Red", "Green", "Blue"].iter().zip(balance.excess).zip(balance.advice()) {
+            ui.label(*name);
+            // A full bar is 20% too strong.
+            ui.add(
+                egui::ProgressBar::new((excess / 0.2).min(1.0) as f32)
+                    .desired_width(220.0)
+                    .text(format!("{:.1}% too strong", excess * 100.0))
+                    .fill(if advice == Advice::Keep { good } else { work }),
+            );
+            ui.label(match advice {
+                Advice::Keep => "leave",
+                Advice::LowerSlightly => "lower slightly",
+                Advice::Lower => "lower",
+            });
+            ui.end_row();
+        }
     });
 }
 

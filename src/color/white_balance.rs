@@ -119,10 +119,10 @@ impl WhiteBalance {
 
 /// How much light a display in HDR gives, as a share of what is asked for.
 ///
-/// HDR signals ask for absolute luminance, so this should be 1. A laptop's
-/// brightness slider scales it, as does the brightness setting of some
-/// monitors. SDR content brightness doesn't: it only changes what Windows
-/// asks for when it shows ordinary apps.
+/// HDR signals ask for absolute luminance, so this should be 1. Which control
+/// changes it depends on the display: on an external monitor its own
+/// brightness setting, on a built-in screen Windows' "HDR content brightness"
+/// together with the usual brightness slider.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HdrLevel(pub f64);
 
@@ -134,14 +134,17 @@ impl HdrLevel {
         (self.0 - 1.0).abs() <= HdrLevel::TOLERANCE
     }
 
-    pub fn summary(self) -> String {
+    /// One line of advice. For a built-in screen it names no direction: on
+    /// the laptop this was tested with, the slider works backwards.
+    pub fn summary(self, built_in: bool) -> String {
         let percent = format!("HDR shows {:.0}% of the light it is asked for", self.0 * 100.0);
-        if self.on_target() {
-            format!("display brightness is right ({percent})")
-        } else if self.0 < 1.0 {
-            format!("raise display brightness, unless it is at maximum ({percent})")
-        } else {
-            format!("lower display brightness ({percent})")
+        match (self.on_target(), built_in) {
+            (true, _) => format!("HDR level is right ({percent})"),
+            (false, true) => format!("move HDR content brightness towards 100% ({percent})"),
+            (false, false) if self.0 < 1.0 => {
+                format!("raise the monitor's brightness, unless it is at maximum ({percent})")
+            }
+            (false, false) => format!("lower the monitor's brightness ({percent})"),
         }
     }
 }
@@ -191,8 +194,9 @@ mod tests {
     #[test]
     fn hdr_level_says_which_way_to_go() {
         assert!(HdrLevel(0.98).on_target());
-        assert!(HdrLevel(0.6).summary().starts_with("raise display brightness"));
-        assert!(HdrLevel(1.2).summary().starts_with("lower display brightness"));
+        assert!(HdrLevel(0.6).summary(false).starts_with("raise the monitor's brightness"));
+        assert!(HdrLevel(1.2).summary(false).starts_with("lower the monitor's brightness"));
+        assert!(HdrLevel(1.2).summary(true).starts_with("move HDR content brightness"));
     }
 
     #[test]

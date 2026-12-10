@@ -96,9 +96,24 @@ pub fn displays() -> Vec<DisplayInfo> {
                 sdr_white_nits: sdr_white(target.adapterId, target.id),
                 bits_per_channel: bits,
                 acm_supported,
+                built_in: is_built_in(target.outputTechnology),
             })
         })
         .collect()
+}
+
+fn is_built_in(connection: windows::Win32::Devices::Display::DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY) -> bool {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED,
+    };
+    [
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED,
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS,
+    ]
+    .contains(&connection)
 }
 
 fn active_paths() -> Vec<DISPLAYCONFIG_PATH_INFO> {

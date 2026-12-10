@@ -130,6 +130,7 @@ pub struct Flow {
     report: String,
     /// Calibrating Windows' HDR mode rather than SDR with ACM.
     hdr: bool,
+    built_in: bool,
     /// SDR white in HDR mode (cd/m²): the patch window's scRGB 1.0.
     sdr_white: f64,
     hdr_model: Option<HdrModel>,
@@ -199,6 +200,7 @@ impl Flow {
             target: None,
             report: String::new(),
             hdr,
+            built_in: display.built_in,
             sdr_white,
             hdr_model: None,
             hdr_bare: None,
@@ -402,9 +404,42 @@ impl Flow {
         self.hdr_level.filter(|_| self.phase == Phase::WhiteAdjust)
     }
 
+    /// Is this a laptop's own screen? Those have no RGB sliders.
+    pub fn built_in(&self) -> bool {
+        self.built_in
+    }
+
     /// What the control for the brightness of ordinary apps is called.
     pub fn brightness_slider(&self) -> &'static str {
-        if self.hdr { "SDR content brightness" } else { "brightness" }
+        match (self.hdr, self.built_in) {
+            (true, false) => "SDR content brightness",
+            (_, true) => "the laptop's brightness slider",
+            (false, false) => "brightness",
+        }
+    }
+
+    /// What to adjust, in order, for the user.
+    pub fn adjustment_steps(&self) -> &'static [&'static str] {
+        match (self.hdr, self.built_in) {
+            (true, true) => &[
+                "The usual laptop brightness slider, until white has the brightness you want for ordinary apps.",
+                "HDR content brightness, in Settings → System → Display → HDR, until HDR shows 100%, or as close as \
+                 it gets. Go by the number here: the slider may work backwards.",
+                "Check white's brightness once more. The profile corrects white's color.",
+            ],
+            (true, false) => &[
+                "The monitor's own brightness, until HDR shows 100%. Often that is the maximum.",
+                "Red, green and blue gain, if your monitor has them in HDR mode. If not, the profile corrects white.",
+                "SDR content brightness, in Settings → System → Display → HDR: how bright ordinary apps are. You can \
+                 also change this one after calibrating.",
+            ],
+            (false, true) => &["The usual laptop brightness slider. The profile corrects white's color."],
+            (false, false) => &[
+                "The red, green and blue gain sliders in the monitor's menu or its software. Make one small change, \
+                 then wait for the readout to follow (a second or two).",
+                "The monitor's brightness. Lowering a color dims white a little, so raise it if you need that back.",
+            ],
+        }
     }
 
     /// The user is done adjusting white: continue after the next reading.

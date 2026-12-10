@@ -36,15 +36,9 @@ pub fn run(ccss: Option<&Path>, targets: Targets, steps: Steps, only: Option<&st
     let result = loop {
         if let Some(balance) = flow.white_balance() {
             let typed = typed.get_or_insert_with(|| {
-                if flow.hdr_level().is_some() {
-                    eprintln!(
-                        "\nIn this order:\n\
-                         1. Display brightness (a laptop's usual brightness slider), until HDR shows 100%.\n\
-                         2. The monitor's red, green and blue sliders, if it has them in HDR mode.\n\
-                         3. SDR content brightness, in Settings > System > Display > HDR."
-                    );
-                } else {
-                    eprintln!("\nAdjust white with the monitor's red, green and blue sliders (and set brightness).");
+                eprintln!("\nAdjust, in this order:");
+                for (i, step) in flow.adjustment_steps().iter().enumerate() {
+                    eprintln!("{}. {step}", i + 1);
                 }
                 eprintln!(
                     "Press Enter here when you are done, or type q and Enter to cancel.\n\
@@ -120,14 +114,18 @@ fn typed_line() -> Receiver<String> {
 /// One line of the live white readout.
 fn white_line(flow: &Flow, b: &WhiteBalance) -> String {
     let xy = b.white.xy().map_or("—".into(), |xy| format!("{:.4}, {:.4}", xy.x, xy.y));
-    let mut line = format!("  white {xy}  off by {:.4}  {:4.0} cd/m²   {}", b.delta_uv, b.white.y, b.summary());
+    let mut line = format!("  white {xy}  off by {:.4}  {:4.0} cd/m²", b.delta_uv, b.white.y);
+    if !flow.built_in() {
+        line.push_str("   ");
+        line.push_str(&b.summary());
+    }
     if let Some(brightness) = b.brightness_summary(flow.brightness_slider()) {
         line.push_str("; ");
         line.push_str(&brightness);
     }
     if let Some(level) = flow.hdr_level() {
         line.push_str("; ");
-        line.push_str(&level.summary());
+        line.push_str(&level.summary(flow.built_in()));
     }
     line
 }

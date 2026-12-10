@@ -339,7 +339,7 @@ fn displays() {
         println!("The OS reported no display color modes.");
     }
     for d in displays {
-        println!("{}", d.short_name());
+        println!("{}{}", d.short_name(), if d.built_in { " (built-in screen)" } else { "" });
         println!("  Mode:      {}", d.mode.label());
         if let Some(n) = d.sdr_white_nits {
             println!("  SDR white: {n:.0} cd/m²");

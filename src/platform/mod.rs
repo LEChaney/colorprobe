@@ -85,6 +85,10 @@ pub struct DisplayInfo {
     pub bits_per_channel: Option<u32>,
     /// Can this display run Auto Color Management? `None` = unknown (older Windows).
     pub acm_supported: Option<bool>,
+    /// A laptop's or tablet's own screen. Windows gives these other HDR
+    /// controls: the usual brightness slider sets ordinary apps' brightness,
+    /// and "HDR content brightness" sets HDR relative to that.
+    pub built_in: bool,
 }
 
 impl DisplayInfo {
@@ -618,6 +622,7 @@ mod tests {
             sdr_white_nits: Some(240.0),
             bits_per_channel: Some(10),
             acm_supported: Some(true),
+            built_in: false,
         };
         assert_eq!(d.scrgb_scale(), 3.0);
         assert_eq!(d.short_name(), "Test (DISPLAY2)");

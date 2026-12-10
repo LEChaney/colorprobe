@@ -73,10 +73,17 @@ enum Command {
         test_profile: Option<String>,
     },
     /// Clear calibration curves (vcgt) an older profile left in the graphics
-    /// card, by loading straight lines. Profiles are not touched; a profile
-    /// that contains such curves loads them again when it becomes active.
+    /// card: loads the active profile's own curves, or straight lines if it
+    /// has none. Profiles are not touched.
     ClearCurves {
         /// The display to clear (e.g. DISPLAY2, as `displays` lists it).
+        display: String,
+    },
+    /// Make Windows really use the display's current profile after switching
+    /// it in Settings: reloads its conversion and clears leftover curves.
+    /// Switches ACM (or HDR) off and on, so the screen blanks briefly.
+    ReloadProfile {
+        /// The display, e.g. DISPLAY2, as `displays` lists it.
         display: String,
     },
     /// Measure one of the monitor's own color presets the way an uncalibrated
@@ -213,6 +220,7 @@ fn main() -> Result<()> {
             };
             calibrate::run(ccss.as_deref(), Targets { white, tone }, skip_baseline, display.as_deref())
         }
+        Command::ReloadProfile { display } => reload_profile(&display),
         Command::ClearCurves { display } => clear_curves(&display),
         Command::PresetTest { preset, ccss, display } => preset_test::run(ccss.as_deref(), &preset, display.as_deref()),
         Command::Ramp { ccss, from, to, steps } => display_test::ramp(ccss.as_deref(), from, to, steps),
@@ -233,20 +241,32 @@ fn main() -> Result<()> {
     }
 }
 
+fn reload_profile(display: &str) -> Result<()> {
+    use colorprobe::platform;
+    let device = full_device_name(display);
+    platform::reload_active_profile(&device).map_err(anyhow::Error::msg)?;
+    println!("{display}: profile reloaded, leftover curves cleared.");
+    Ok(())
+}
+
+/// "DISPLAY2" as the full device name Windows uses.
+fn full_device_name(display: &str) -> String {
+    if display.starts_with(r"\\") { display.to_owned() } else { format!(r"\\.\{display}") }
+}
+
 fn clear_curves(display: &str) -> Result<()> {
-    use colorprobe::platform::{self, GammaRamp};
-    let device = if display.starts_with(r"\\") { display.to_owned() } else { format!(r"\\.\{display}") };
+    use colorprobe::platform;
+    let device = full_device_name(display);
     let info = platform::display_named(&device).with_context(|| format!("no active display named {display}"))?;
     let before = platform::gamma_ramp(&device).context("could not read the graphics card's curves")?;
-    if before == GammaRamp::linear() {
-        println!("{}: the curves are already straight lines.", info.short_name());
-        return Ok(());
-    }
-    platform::set_gamma_ramp(&device, &GammaRamp::linear()).map_err(anyhow::Error::msg)?;
-    if !platform::gamma_ramp(&device).is_some_and(|r| r.is_linear()) {
-        bail!("Windows accepted the request but the old curves are still loaded");
-    }
-    println!("{}: curves cleared (they were {}).", info.short_name(), if before.is_linear() { "almost straight" } else { "not straight" });
+    let wanted = platform::expected_gamma_ramp(&device);
+    platform::refresh_gamma_ramp(&device).map_err(anyhow::Error::msg)?;
+    println!(
+        "{}: {}; now loaded: {}.",
+        info.short_name(),
+        if before.matches(&wanted) { "nothing to clear" } else { "leftover curves cleared" },
+        if wanted.is_linear() { "straight lines" } else { "the active profile's own curves" }
+    );
     Ok(())
 }
 
@@ -403,6 +423,16 @@ fn print_color_sources(device_name: &str) {
     }
     if let Some(m) = &sources.dxgi_match {
         println!("             {}", m.label());
+    }
+    if let Some(ramp) = colorprobe::platform::gamma_ramp(device_name) {
+        let state = if ramp.is_linear() {
+            "none loaded (straight lines)"
+        } else if ramp.matches(&colorprobe::platform::expected_gamma_ramp(device_name)) {
+            "the active profile's own (vcgt)"
+        } else {
+            "LEFTOVERS that don't belong to the active profile; `clear-curves` removes them"
+        };
+        println!("  Curves:    {state}");
     }
     if let Some(s) = &sources.setup {
         println!(

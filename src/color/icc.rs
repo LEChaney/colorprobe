@@ -31,6 +31,9 @@ pub struct IccProfile {
     pub luminance: Option<f64>,
     /// Has a graphics-card calibration curve (`vcgt`).
     pub has_vcgt: bool,
+    /// That curve's red, green and blue tables (0..1 in, 0..1 out), when it
+    /// is in a form this reader understands.
+    pub vcgt: Option<[Vec<f64>; 3]>,
     /// The Windows hardware color tag, if present.
     pub mhc2: Option<Mhc2>,
     /// Pure red, green and blue looked up in the profile's main table
@@ -130,6 +133,7 @@ impl IccProfile {
             white,
             luminance: tag("lumi").and_then(xyz_tag).map(|v| v.y),
             has_vcgt: tag("vcgt").is_some(),
+            vcgt: tag("vcgt").and_then(vcgt_tag),
             mhc2: tag("MHC2").and_then(mhc2_tag),
             table_corners: tag("A2B0").and_then(|t| lut_corners(t, pcs_is_lab)),
             tags: tags.into_iter().map(|(s, _)| s).collect(),
@@ -143,6 +147,38 @@ fn be_u32(d: &[u8], at: usize) -> Option<u32> {
 
 fn s15f16(d: &[u8], at: usize) -> Option<f64> {
     Some(f64::from(be_u32(d, at)? as i32) / 65536.0)
+}
+
+/// A `vcgt` tag: per-channel tables (type 0), or gamma, min and max per
+/// channel (type 1), which are turned into 256-entry tables.
+fn vcgt_tag(d: &[u8]) -> Option<[Vec<f64>; 3]> {
+    const FORMULA_SIZE: usize = 256;
+    let be_u16 = |at: usize| Some(u16::from_be_bytes(d.get(at..at + 2)?.try_into().ok()?));
+    let channel = |c: usize| -> Option<Vec<f64>> {
+        match be_u32(d, 8)? {
+            0 => {
+                let (channels, count, size) = (be_u16(12)? as usize, be_u16(14)? as usize, be_u16(16)? as usize);
+                if count < 2 || !matches!(channels, 1 | 3) {
+                    return None;
+                }
+                let start = 18 + c.min(channels - 1) * count * size;
+                (0..count)
+                    .map(|i| match size {
+                        1 => Some(f64::from(*d.get(start + i)?) / 255.0),
+                        2 => Some(f64::from(be_u16(start + 2 * i)?) / 65535.0),
+                        _ => None,
+                    })
+                    .collect()
+            }
+            1 => {
+                let at = 12 + 12 * c;
+                let (gamma, min, max) = (s15f16(d, at)?, s15f16(d, at + 4)?, s15f16(d, at + 8)?);
+                Some((0..FORMULA_SIZE).map(|i| min + (max - min) * (i as f64 / (FORMULA_SIZE - 1) as f64).powf(gamma)).collect())
+            }
+            _ => None,
+        }
+    };
+    Some([channel(0)?, channel(1)?, channel(2)?])
 }
 
 /// Look up pure red, green and blue in an `mft2` (16-bit) or `mft1` (8-bit)
@@ -354,6 +390,7 @@ mod tests {
         assert!(close(p.white.unwrap(), 0.3127, 0.3290));
         assert_eq!(p.description.as_deref(), Some("test"));
         assert!(p.has_vcgt);
+        assert!(p.vcgt.is_none(), "an empty vcgt has no curves");
         assert!(p.mhc2.is_none());
     }
 
@@ -393,5 +430,26 @@ mod tests {
         for (got, want) in [(r, srgb.red), (g, srgb.green), (b, srgb.blue)] {
             assert!((got.x - want.x).abs() < 1e-3 && (got.y - want.y).abs() < 1e-3, "{got:?} vs {want:?}");
         }
+    }
+
+    #[test]
+    fn reads_vcgt_tables_and_formulas() {
+        // Type 0: three 16-bit channels of three entries.
+        let mut table = b"vcgt\0\0\0\0\0\0\0\0".to_vec();
+        for v in [3u16, 3, 2, 0, 0x8000, 0xFFFF, 0, 0x4000, 0xFFFF, 0, 0xC000, 0xFFFF] {
+            table.extend(v.to_be_bytes());
+        }
+        let curves = vcgt_tag(&table).unwrap();
+        assert!((curves[0][1] - 0.5).abs() < 1e-4 && (curves[1][1] - 0.25).abs() < 1e-4 && (curves[2][1] - 0.75).abs() < 1e-4);
+
+        // Type 1: gamma 2, from 0 to 1, on every channel.
+        let mut formula = b"vcgt\0\0\0\0\0\0\0\x01".to_vec();
+        for v in [2u32 << 16, 0, 1 << 16].repeat(3) {
+            formula.extend(v.to_be_bytes());
+        }
+        let curves = vcgt_tag(&formula).unwrap();
+        assert!((curves[2][51] - 0.04).abs() < 1e-9 && (curves[0][255] - 1.0).abs() < 1e-9);
+
+        assert!(vcgt_tag(&table[..20]).is_none(), "truncated");
     }
 }

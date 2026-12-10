@@ -20,6 +20,8 @@ mod windows;
 
 use std::path::PathBuf;
 
+use crate::color::icc::IccProfile;
+
 /// How the OS treats colors on one display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode {
@@ -183,12 +185,97 @@ impl GammaRamp {
         GammaRamp([std::array::from_fn(|i| i as u16 * 257); 3])
     }
 
-    pub fn is_linear(&self) -> bool {
-        // Straight ramps end at 0xFFFF or 0xFF00 depending on who wrote them.
-        const TOLERANCE: u16 = 0x180;
-        let line = GammaRamp::linear();
-        self.0.iter().flatten().zip(line.0.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= TOLERANCE)
+    /// A ramp from curves of any length (0..1 in, 0..1 out).
+    pub fn from_curves(curves: &[Vec<f64>; 3]) -> GammaRamp {
+        GammaRamp(std::array::from_fn(|c| {
+            let curve = &curves[c];
+            std::array::from_fn(|i| {
+                let at = i as f64 / 255.0 * (curve.len() - 1) as f64;
+                let low = (at as usize).min(curve.len() - 2);
+                let value = curve[low] + (curve[low + 1] - curve[low]) * (at - low as f64);
+                (value.clamp(0.0, 1.0) * 65535.0).round() as u16
+            })
+        }))
     }
+
+    pub fn is_linear(&self) -> bool {
+        self.matches(&GammaRamp::linear())
+    }
+
+    /// Equal apart from rounding: the graphics card may keep only 8 bits per
+    /// entry, and straight ramps end at 0xFFFF or 0xFF00 depending on who
+    /// wrote them.
+    pub fn matches(&self, other: &GammaRamp) -> bool {
+        const TOLERANCE: u16 = 0x180;
+        self.0.iter().flatten().zip(other.0.iter().flatten()).all(|(a, b)| a.abs_diff(*b) <= TOLERANCE)
+    }
+}
+
+/// The curves that belong in the graphics card right now: those of the
+/// display's active profile, or straight lines if it has none.
+pub fn expected_gamma_ramp(device_name: &str) -> GammaRamp {
+    let hdr = display_named(device_name).is_some_and(|d| d.mode == ColorMode::Hdr);
+    let profile = if hdr {
+        hdr_default_profile(device_name)
+    } else {
+        profile_setup(device_name).and_then(|s| s.default_profile)
+    };
+    profile
+        .and_then(|name| IccProfile::load(&color_directory().join(name)).ok())
+        .and_then(|p| p.vcgt)
+        .map_or_else(GammaRamp::linear, |curves| GammaRamp::from_curves(&curves))
+}
+
+/// Make Windows actually use the display's current default profile, then
+/// refresh the graphics card curves.
+///
+/// Changing the default profile updates what Windows *reports* at once (DXGI
+/// and Settings), but on some systems the color pipeline keeps the previous
+/// profile's matrix and curves until the display is reconfigured. Switching
+/// Auto Color Management off and back on forces that reload; in HDR mode,
+/// switching HDR off and back on does. The screen blanks briefly, and this
+/// blocks for a few seconds.
+pub fn reload_active_profile(device_name: &str) -> Result<(), String> {
+    let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    match display_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?.mode {
+        ColorMode::Sdr => {}
+        ColorMode::AutoColorManaged => {
+            set_auto_color_management(device_name, false)?;
+            pause(1500);
+            set_auto_color_management(device_name, true)?;
+            pause(1500);
+        }
+        ColorMode::Hdr => {
+            set_hdr(device_name, false)?;
+            pause(2500);
+            set_hdr(device_name, true)?;
+            pause(3000);
+        }
+    }
+    refresh_gamma_ramp(device_name)
+}
+
+/// Replace whatever curves are in the graphics card with the active
+/// profile's own, or with straight lines if it has none.
+///
+/// Windows applies these curves on top of everything else, Auto Color
+/// Management included, and doesn't reliably clear them when the profile
+/// they came from stops being active. Every function here that changes a
+/// display's profiles ends with this; callers that then switch the display's
+/// mode should call it again, because that can load curves too.
+pub fn refresh_gamma_ramp(device_name: &str) -> Result<(), String> {
+    const ATTEMPTS: usize = 5;
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
+    let wanted = expected_gamma_ramp(device_name);
+    for _ in 0..ATTEMPTS {
+        set_gamma_ramp(device_name, &wanted)?;
+        // Windows may still be loading the old ones; look again in a moment.
+        std::thread::sleep(PAUSE);
+        if gamma_ramp(device_name).is_some_and(|r| r.matches(&wanted)) {
+            return Ok(());
+        }
+    }
+    Err(format!("the graphics card curves for {device_name} could not be replaced"))
 }
 
 /// Read a display's gamma ramp.
@@ -231,7 +318,16 @@ pub fn color_directory() -> PathBuf {
 pub fn remove_profiles(device_name: &str) -> Result<ProfileSetup, String> {
     #[cfg(windows)]
     {
-        windows::remove_profiles(device_name)
+        let removed = windows::remove_profiles(device_name)?;
+        if let Err(e) = reload_active_profile(device_name) {
+            // Don't lose track of what was removed.
+            let restored = windows::restore_profiles(device_name, &removed);
+            return Err(match restored {
+                Ok(()) => e,
+                Err(r) => format!("{e}; and {r} (removed: {:?})", removed.profiles),
+            });
+        }
+        Ok(removed)
     }
     #[cfg(not(windows))]
     {
@@ -244,7 +340,8 @@ pub fn remove_profiles(device_name: &str) -> Result<ProfileSetup, String> {
 pub fn restore_profiles(device_name: &str, setup: &ProfileSetup) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows::restore_profiles(device_name, setup)
+        windows::restore_profiles(device_name, setup)?;
+        reload_active_profile(device_name)
     }
     #[cfg(not(windows))]
     {
@@ -273,6 +370,7 @@ pub fn set_test_profile(device_name: &str, name: &str) -> Result<Option<String>,
     {
         let previous = windows::profile_setup(device_name).and_then(|s| s.default_profile);
         windows::add_default_profile(device_name, name)?;
+        reload_active_profile(device_name)?;
         Ok(previous)
     }
     #[cfg(not(windows))]
@@ -282,15 +380,16 @@ pub fn set_test_profile(device_name: &str, name: &str) -> Result<Option<String>,
     }
 }
 
-/// Remove the test profile and make `previous` the default again.
+/// Make `previous` the default again. The test profile stays associated,
+/// since it may have been before; it is only removed if there was no default.
 pub fn undo_test_profile(device_name: &str, name: &str, previous: Option<&str>) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows::remove_profile(device_name, name)?;
-        if let Some(p) = previous {
-            windows::add_default_profile(device_name, p)?;
+        match previous {
+            Some(p) => windows::add_default_profile(device_name, p)?,
+            None => windows::remove_profile(device_name, name)?,
         }
-        Ok(())
+        reload_active_profile(device_name)
     }
     #[cfg(not(windows))]
     {
@@ -303,7 +402,8 @@ pub fn undo_test_profile(device_name: &str, name: &str, previous: Option<&str>) 
 pub fn add_default_profile(device_name: &str, name: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows::add_default_profile(device_name, name)
+        windows::add_default_profile(device_name, name)?;
+        refresh_gamma_ramp(device_name)
     }
     #[cfg(not(windows))]
     {
@@ -316,7 +416,8 @@ pub fn add_default_profile(device_name: &str, name: &str) -> Result<(), String> 
 pub fn remove_profile(device_name: &str, name: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows::remove_profile(device_name, name)
+        windows::remove_profile(device_name, name)?;
+        refresh_gamma_ramp(device_name)
     }
     #[cfg(not(windows))]
     {
@@ -329,7 +430,8 @@ pub fn remove_profile(device_name: &str, name: &str) -> Result<(), String> {
 pub fn add_default_profile_for(device_name: &str, name: &str, hdr: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows::add_default_profile_for(device_name, name, hdr)
+        windows::add_default_profile_for(device_name, name, hdr)?;
+        refresh_gamma_ramp(device_name)
     }
     #[cfg(not(windows))]
     {
@@ -343,7 +445,8 @@ pub fn add_default_profile_for(device_name: &str, name: &str, hdr: bool) -> Resu
 pub fn set_default_association(device_name: &str, name: &str, extended: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows::set_default_association(device_name, name, extended)
+        windows::set_default_association(device_name, name, extended)?;
+        refresh_gamma_ramp(device_name)
     }
     #[cfg(not(windows))]
     {
@@ -356,7 +459,8 @@ pub fn set_default_association(device_name: &str, name: &str, extended: bool) ->
 pub fn remove_profile_for(device_name: &str, name: &str, hdr: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows::remove_profile_for(device_name, name, hdr)
+        windows::remove_profile_for(device_name, name, hdr)?;
+        refresh_gamma_ramp(device_name)
     }
     #[cfg(not(windows))]
     {
@@ -491,6 +595,19 @@ pub fn display_named(device_name: &str) -> Option<DisplayInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gamma_ramp_from_curves() {
+        let straight = vec![0.0, 1.0];
+        assert!(GammaRamp::from_curves(&[straight.clone(), straight.clone(), straight.clone()]).is_linear());
+        // Halved blue: clearly not a straight line.
+        let dim = GammaRamp::from_curves(&[straight.clone(), straight, vec![0.0, 0.25, 0.5]]);
+        assert!(!dim.is_linear());
+        assert_eq!(dim.0[2][255], 32768);
+        // 8-bit graphics cards return values rounded to whole codes.
+        let rounded = GammaRamp(dim.0.map(|c| c.map(|v| (v / 257) * 257)));
+        assert!(rounded.matches(&dim));
+    }
 
     #[test]
     fn hdr_scale_uses_sdr_white() {

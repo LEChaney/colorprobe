@@ -13,7 +13,7 @@
 //!   has. If the preset changed them and the EDID didn't follow, colors are
 //!   converted for the wrong display.
 //!
-//! The profile, gamma ramp and ACM setting are put back afterwards, also when a
+//! The profile and ACM setting are put back afterwards, also when a
 //! measurement fails (but not when the program is killed).
 
 use std::path::Path;
@@ -21,13 +21,12 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 
-use colorprobe::color::icc::IccProfile;
 use colorprobe::color::mhc2_calibration::uncorrected_profile;
 use colorprobe::color::rgb_space::{RgbSpace, TransferFunction};
 use colorprobe::explain::accuracy::{self, SpaceResult, TestSpace};
 use colorprobe::gui::patch_protocol::Command;
 use colorprobe::platform::edid::EdidColor;
-use colorprobe::platform::{self, ColorMode, GammaRamp, edid};
+use colorprobe::platform::{self, ColorMode, edid};
 
 use crate::display_test::{Runner, fmt_xy, measure_space, print_space};
 
@@ -45,7 +44,6 @@ const EDID_PROFILE: &str = "colorprobe EDID stand-in (temporary).icc";
 struct Restore {
     device: String,
     profile: Option<String>,
-    ramp: Option<GammaRamp>,
     acm: bool,
 }
 
@@ -59,16 +57,11 @@ impl Restore {
         // Switching ACM off first makes Windows reload the restored profile.
         platform::set_auto_color_management(&self.device, false)?;
         std::thread::sleep(MODE_SETTLE);
-        // Curves the profile doesn't contain are another profile's leftovers.
-        match &self.ramp {
-            Some(ramp) if self.profile.as_deref().is_some_and(has_vcgt) => platform::set_gamma_ramp(&self.device, ramp)?,
-            _ => platform::set_gamma_ramp(&self.device, &GammaRamp::linear())?,
-        }
         if self.acm {
             platform::set_auto_color_management(&self.device, true)?;
             std::thread::sleep(MODE_SETTLE);
         }
-        Ok(())
+        platform::refresh_gamma_ramp(&self.device)
     }
 }
 
@@ -84,14 +77,6 @@ impl Drop for Restore {
             Err(e) => eprintln!("\nCould not restore everything ({e}). Before the test: {before}. Set it in Settings → Display."),
         }
     }
-}
-
-/// Does an installed profile carry graphics card curves?
-fn has_vcgt(name: &str) -> bool {
-    std::fs::read(platform::color_directory().join(name))
-        .ok()
-        .and_then(|b| IccProfile::parse(&b).ok())
-        .is_some_and(|p| p.has_vcgt)
 }
 
 pub fn run(ccss: Option<&Path>, preset: &str, display: Option<&str>) -> Result<()> {
@@ -118,13 +103,12 @@ pub fn run(ccss: Option<&Path>, preset: &str, display: Option<&str>) -> Result<(
     let claimed = platform::edid(&device).and_then(|b| edid::parse(&b)).context("could not read the monitor's EDID")?;
 
     let result = {
-        let mut restore = Restore {
+        let _restore = Restore {
             device: device.clone(),
             profile: platform::profile_setup(&device).and_then(|s| s.default_profile),
-            ramp: None,
             acm: info.mode == ColorMode::AutoColorManaged,
         };
-        use_edid_profile(&device, &claimed).and_then(|()| measure_both(&mut runner, &device, &mut restore))
+        use_edid_profile(&device, &claimed).and_then(|()| measure_both(&mut runner, &device))
     };
     runner.window.send(&Command::Quit);
     let (off, on) = result?;
@@ -153,11 +137,8 @@ fn use_edid_profile(device: &str, claimed: &EdidColor) -> Result<()> {
     platform::add_default_profile(device, EDID_PROFILE).map_err(anyhow::Error::msg)
 }
 
-fn measure_both(runner: &mut Runner, device: &str, restore: &mut Restore) -> Result<(SpaceResult, SpaceResult)> {
+fn measure_both(runner: &mut Runner, device: &str) -> Result<(SpaceResult, SpaceResult)> {
     switch_acm(device, false)?;
-    // An older calibration's curves may still sit in the graphics card.
-    restore.ramp = platform::gamma_ramp(device);
-    platform::set_gamma_ramp(device, &GammaRamp::linear()).map_err(anyhow::Error::msg)?;
     let off = measure_space(runner, TestSpace::Srgb8, None)?;
     if !platform::gamma_ramp(device).is_some_and(|r| r.is_linear()) {
         bail!("a calibration curve was loaded into the graphics card during the test");
@@ -171,6 +152,8 @@ fn measure_both(runner: &mut Runner, device: &str, restore: &mut Restore) -> Res
 fn switch_acm(device: &str, on: bool) -> Result<()> {
     platform::set_auto_color_management(device, on).map_err(anyhow::Error::msg)?;
     std::thread::sleep(MODE_SETTLE);
+    // The mode change can bring back an older profile's curves.
+    platform::refresh_gamma_ramp(device).map_err(anyhow::Error::msg)?;
     let wanted = if on { ColorMode::AutoColorManaged } else { ColorMode::Sdr };
     let mode = platform::display_named(device).map(|d| d.mode);
     if mode != Some(wanted) {

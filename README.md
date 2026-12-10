@@ -52,6 +52,10 @@ Display Pro HL on Windows 11.
   wide spaces go out as scRGB, like color-managed wide-gamut apps. Colors
   outside the panel's measured native gamut are listed separately instead of
   counted as errors.
+* **Measure the room's light.** Swing the white diffuser dome over the sensor and
+  the Room light tab shows illuminance in lux, the light's color temperature, how
+  bright white paper looks in that light, and how much the light can raise your
+  screen's black. The paper brightness can become the calibration's target.
 * **Understand the instrument.** The Sensor tab shows the raw sensor
   frequencies, the calibration matrix and this unit's factory-measured sensor
   curves next to the human eye's curves. The gap between the two is the reason
@@ -114,6 +118,7 @@ colorprobe                      open the GUI (default)
 colorprobe info                 identity, firmware, sensor peaks
 colorprobe unlock               unlock once via ArgyllCMS
 colorprobe measure [--ccss FILE] [--rgb 255,0,0] [--count N] [--ms 200]
+colorprobe ambient [--count N]  room light in lux, with the diffuser over the sensor
 colorprobe explain [TOPIC]      read an explanation in the terminal
 colorprobe displays             each display's color mode, EDID, DXGI colorimetry and profiles
 colorprobe profile FILE         what a display profile contains (primaries, vcgt, MHC2 matrix and curves)
@@ -234,7 +239,9 @@ parsing, calibration fitting and the explanation logic).
 * The instrument's stored black-level offset is not subtracted, so very dark
   readings may read a touch high.
 * Only the CIE 1931 2° observer is included.
-* The ambient-light (diffuser) mode is detected but not supported.
+* Room light readings use the sensor's generic calibration, so lamps with spiky
+  spectra can be somewhat off. Use them to compare lighting, not as a certified
+  light meter.
 * Tested on Windows 11 only; Linux/macOS should work via hidapi but are
   untested. The display color-mode detection is Windows-only.
 * A swapchain can't opt out of Windows color management (there is no DXGI

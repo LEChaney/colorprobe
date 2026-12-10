@@ -1,6 +1,6 @@
 //! Application state and the top-level layout. Each tab's contents live in
 //! its own module ([`super::probe_tab`], [`super::check_tab`],
-//! [`super::sensor_tab`], [`super::learn_tab`]).
+//! [`super::ambient_tab`], [`super::sensor_tab`], [`super::learn_tab`]).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -47,6 +47,7 @@ pub enum DeviceState {
 pub enum Tab {
     Probe,
     DisplayCheck,
+    Ambient,
     Sensor,
     Spaces,
     Web,
@@ -71,6 +72,8 @@ pub enum Purpose {
     Probe { requested: Option<PatchColor> },
     CheckStep,
     WebStep,
+    /// Room light, through the diffuser.
+    Ambient,
 }
 
 /// The patches of the native gamut check (see [`crate::explain::display_check::NATIVE_STEPS`]).
@@ -207,6 +210,7 @@ pub struct App {
     pub learn_topic: usize,
     pub spaces: super::spaces_tab::SpacesState,
     pub web: super::web_tab::WebState,
+    pub ambient: super::ambient_tab::AmbientState,
 
     tour: Option<Tour>,
     /// Result message of the last "Save screenshot", set by egui's callback.
@@ -288,6 +292,7 @@ impl App {
             learn_topic: 0,
             spaces: Default::default(),
             web,
+            ambient: Default::default(),
             tour,
             pending_run: None,
             probe_correction_confirmed: false,
@@ -360,10 +365,19 @@ impl App {
         self.next_tag += 1;
         self.pending = Some((tag, purpose));
         self.error = None;
-        self.worker.send(Request::Measure {
-            tag,
-            settings: self.settings,
+        self.worker.send(match purpose {
+            Purpose::Ambient => Request::MeasureAmbient { tag },
+            _ => Request::Measure { tag, settings: self.settings },
         });
+    }
+
+    /// Is the instrument free for a room light reading?
+    pub fn can_measure_ambient(&self) -> bool {
+        self.is_ready()
+            && !self.is_measuring()
+            && self.check.is_none()
+            && self.web.run.is_none()
+            && self.display_cal.is_none()
     }
 
     /// Can ACM be switched off for the check? Only when the patch window is
@@ -784,6 +798,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
                     if tag.is_some() && self.pending.map(|p| p.0) == tag {
                         self.pending = None;
                         self.continuous = false;
+                        self.ambient.continuous = false;
                         if self.check.take().is_some() {
                             self.restore_acm();
                             self.abort_display_calibration();
@@ -830,6 +845,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
             }
             Purpose::CheckStep => self.on_check_step(measurement.xyz),
             Purpose::WebStep => self.on_web_step(measurement.xyz),
+            Purpose::Ambient => self.ambient.add(&self.explain, measurement),
         }
     }
 
@@ -1003,6 +1019,11 @@ Cancelled: the previous profile is the default again.", flow.report()));
                     ctx.request_repaint_after(run.measure_after - now);
                 }
             }
+        } else if self.tab == Tab::Ambient {
+            // The diffuser is over the sensor here, so no display readings.
+            if self.ambient.continuous && self.can_measure_ambient() {
+                self.measure(Purpose::Ambient);
+            }
         } else if self.continuous && self.pending.is_none() && self.is_ready() {
             self.request_probe();
         }
@@ -1015,7 +1036,12 @@ Cancelled: the previous profile is the default again.", flow.report()));
         match tour.tick(ctx, ready, busy) {
             TourAction::Wait => {}
             TourAction::Measure => self.measure(Purpose::Probe { requested: None }),
-            TourAction::Show(tab) => self.tab = tab,
+            TourAction::Show(tab) => {
+                if tab == Tab::Ambient && self.tab != tab {
+                    self.measure(Purpose::Ambient);
+                }
+                self.tab = tab;
+            }
             TourAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -1029,6 +1055,7 @@ Cancelled: the previous profile is the default again.", flow.report()));
             for (tab, label) in [
                 (Tab::Probe, "Probe"),
                 (Tab::DisplayCheck, "Display check"),
+                (Tab::Ambient, "Room light"),
                 (Tab::Sensor, "Sensor"),
                 (Tab::Spaces, "Color spaces"),
                 (Tab::Web, "Web probe"),
@@ -1126,6 +1153,7 @@ impl eframe::App for App {
         match self.tab {
             Tab::Probe => super::probe_tab::show(self, ui),
             Tab::DisplayCheck => super::check_tab::show(self, ui),
+            Tab::Ambient => super::ambient_tab::show(self, ui),
             Tab::Sensor => super::sensor_tab::show(self, ui),
             Tab::Spaces => super::spaces_tab::show(self, ui),
             Tab::Web => super::web_tab::show(self, ui),

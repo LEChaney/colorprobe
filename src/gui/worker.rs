@@ -22,6 +22,8 @@ pub enum Request {
     /// Take a reading. `tag` comes back with the result so the UI knows what
     /// it was for.
     Measure { tag: u64, settings: MeasureSettings },
+    /// Measure the room's light through the diffuser.
+    MeasureAmbient { tag: u64 },
 }
 
 /// What the worker reports back.
@@ -124,7 +126,7 @@ fn run(requests: Receiver<Request>, events: Sender<Event>, wake: impl Fn()) {
                     }),
                 }
             }
-            Request::Measure { tag, settings } => {
+            Request::Measure { tag, .. } | Request::MeasureAmbient { tag } => {
                 let Some(s) = session.as_mut() else {
                     emit(Event::Failed {
                         tag: Some(tag),
@@ -132,7 +134,11 @@ fn run(requests: Receiver<Request>, events: Sender<Event>, wake: impl Fn()) {
                     });
                     continue;
                 };
-                match s.measure(&settings) {
+                let result = match &request {
+                    Request::Measure { settings, .. } => s.measure(settings),
+                    _ => s.measure_ambient(&MeasureSettings::ambient()),
+                };
+                match result {
                     Ok(measurement) => emit(Event::Measured { tag, measurement }),
                     Err(e) => emit(Event::Failed {
                         tag: Some(tag),

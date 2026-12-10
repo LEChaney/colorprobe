@@ -2,13 +2,14 @@
 //!
 //! * [`worker`] — background thread owning the instrument.
 //! * [`app`] — application state, event handling and the top bar.
-//! * [`probe_tab`], [`check_tab`], [`sensor_tab`], [`learn_tab`] — one module per tab.
+//! * [`probe_tab`], [`check_tab`], [`ambient_tab`], [`sensor_tab`], [`learn_tab`] — one module per tab.
 //! * [`diagram`] — the chromaticity diagram widget.
 //! * [`tone_chart`] — the tone curve chart widget.
 //! * [`patch`] — controls the solid-color patch window from the app.
 //! * [`patch_window`] — the patch window process itself (8-bit or scRGB output).
 //! * [`patch_protocol`] — the text messages between the two.
 
+pub mod ambient_tab;
 pub mod app;
 pub mod check_tab;
 pub mod diagram;

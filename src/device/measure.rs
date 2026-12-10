@@ -41,6 +41,17 @@ pub struct MeasureSettings {
     pub adaptive: bool,
 }
 
+impl MeasureSettings {
+    /// For room light. Lamps on mains power flicker at 100 or 120 Hz, and
+    /// half a second averages over a whole number of both cycles.
+    pub fn ambient() -> Self {
+        Self {
+            integration: Duration::from_millis(500),
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for MeasureSettings {
     fn default() -> Self {
         Self {

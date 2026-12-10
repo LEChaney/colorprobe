@@ -5,8 +5,8 @@
 //!
 //! The tour is for documentation and testing: run with
 //! `COLORPROBE_TOUR=<folder>` and the app takes one reading (if an instrument
-//! is connected), saves `probe.png`, `display-check.png`, `sensor.png`,
-//! `spaces.png` and `learn.png` into the folder, then quits.
+//! is connected), saves `probe.png`, `display-check.png`, `room-light.png`,
+//! `sensor.png`, `spaces.png` and `learn.png` into the folder, then quits.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -43,9 +43,10 @@ pub struct Tour {
     status: Arc<Mutex<Option<String>>>,
 }
 
-const TOUR: [(Tab, &str); 6] = [
+const TOUR: [(Tab, &str); 7] = [
     (Tab::Probe, "probe.png"),
     (Tab::DisplayCheck, "display-check.png"),
+    (Tab::Ambient, "room-light.png"),
     (Tab::Sensor, "sensor.png"),
     (Tab::Spaces, "spaces.png"),
     (Tab::Web, "web-probe.png"),

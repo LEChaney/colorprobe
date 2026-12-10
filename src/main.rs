@@ -12,7 +12,7 @@ mod web_test;
 
 use colorprobe::device::measure::MeasureSettings;
 use colorprobe::color::patch_color::PatchColor;
-use colorprobe::explain::reading;
+use colorprobe::explain::{ambient, reading};
 use colorprobe::explain::topics;
 use colorprobe::color::mhc2_calibration::{Targets, WhiteTarget};
 use colorprobe::color::rgb_space::TransferFunction;
@@ -48,6 +48,12 @@ enum Command {
         /// Integration time in milliseconds.
         #[arg(long, default_value_t = 200)]
         ms: u64,
+    },
+    /// Measure the room's light in lux (swing the diffuser dome over the sensor first).
+    Ambient {
+        /// Number of readings.
+        #[arg(long, default_value_t = 1)]
+        count: usize,
     },
     /// Print an explanation topic (omit the topic to list them).
     Explain { topic: Option<String> },
@@ -208,6 +214,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Measure { ccss, count, rgb, ms } => measure(ccss, count, rgb, ms),
+        Command::Ambient { count } => measure_ambient(count),
         Command::Explain { topic } => explain(topic),
         Command::Displays => {
             displays();
@@ -326,6 +333,20 @@ fn measure(ccss: Option<PathBuf>, count: usize, rgb: Option<[u8; 3]>, ms: u64) -
             m.reading.hz[2]
         );
         for insight in reading::explain(&ctx, m.xyz, rgb.map(PatchColor::Untagged8), None, None) {
+            println!("  {}: {}", insight.heading, insight.text);
+        }
+        println!();
+    }
+    Ok(())
+}
+
+fn measure_ambient(count: usize) -> Result<()> {
+    let mut session = Session::connect(UnlockPolicy::UserKeysOnly)?;
+    let ctx = reading::Context::new();
+    for i in 0..count {
+        let m = session.measure_ambient(&MeasureSettings::ambient())?;
+        println!("Reading {}: {:.1} lux   (XYZ {:.3} {:.3} {:.3})", i + 1, m.xyz.y, m.xyz.x, m.xyz.y, m.xyz.z);
+        for insight in ambient::explain(&ctx, m.xyz) {
             println!("  {}: {}", insight.heading, insight.text);
         }
         println!();

@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use eeprom::{EepromError, InternalInfo, SensorCurves};
+use eeprom::{EepromError, InternalInfo, FactoryCurves};
 use measure::{ChannelMethod, MeasureSettings, SensorReading};
 use protocol::{Command, Diffuser, Packet};
 use transport::{HidTransport, Transport, TransportError};
@@ -49,6 +49,8 @@ pub enum DeviceError {
     Locked { tried: usize },
     #[error("the diffuser arm is over the sensor; swing it away to measure a display")]
     DiffuserInAmbient,
+    #[error("the white diffuser dome is not over the sensor; swing its arm over the lens to measure room light")]
+    DiffuserNotInAmbient,
 }
 
 /// Static facts about the connected instrument.
@@ -170,10 +172,10 @@ impl<T: Transport> Colorimeter<T> {
         Ok(data)
     }
 
-    /// Read and decode this unit's factory-measured sensor sensitivity curves.
-    pub fn sensor_curves(&mut self) -> Result<SensorCurves, DeviceError> {
+    /// Read and decode this unit's factory-measured sensor and diffuser curves.
+    pub fn factory_curves(&mut self) -> Result<FactoryCurves, DeviceError> {
         let data = self.read_external_eeprom(eeprom::EXTERNAL_USED)?;
-        Ok(eeprom::parse_sensor_curves(&data)?)
+        Ok(eeprom::parse_factory_curves(&data)?)
     }
 
     // ----- measuring -----------------------------------------------------
@@ -208,11 +210,23 @@ impl<T: Transport> Colorimeter<T> {
         }
     }
 
-    /// Take one raw reading of the three sensors.
+    /// Take one raw reading of a display, with the diffuser out of the way.
     pub fn measure(&mut self, settings: &MeasureSettings) -> Result<SensorReading, DeviceError> {
         if self.diffuser()? == Diffuser::Ambient {
             return Err(DeviceError::DiffuserInAmbient);
         }
+        self.read_sensors(settings)
+    }
+
+    /// Take one raw reading of the room's light, through the diffuser.
+    pub fn measure_ambient(&mut self, settings: &MeasureSettings) -> Result<SensorReading, DeviceError> {
+        if self.diffuser()? != Diffuser::Ambient {
+            return Err(DeviceError::DiffuserNotInAmbient);
+        }
+        self.read_sensors(settings)
+    }
+
+    fn read_sensors(&mut self, settings: &MeasureSettings) -> Result<SensorReading, DeviceError> {
         let t = settings.integration.as_secs_f64();
         let counts = self.measure_frequency(settings.integration)?;
         let mut hz = counts.map(|c| measure::frequency_mode_hz(c, t));

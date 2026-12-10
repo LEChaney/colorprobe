@@ -14,7 +14,7 @@ use crate::color::ccss::{Ccss, CcssError};
 use crate::color::observer::Observer;
 use crate::color::xyz::Xyz;
 use crate::device::argyll::{self, ArgyllError};
-use crate::device::eeprom::SensorCurves;
+use crate::device::eeprom::{FactoryCurves, SensorCurves};
 use crate::device::measure::{MeasureSettings, SensorReading};
 use crate::device::{Colorimeter, DeviceError, Identity, unlock};
 
@@ -49,6 +49,7 @@ pub enum UnlockPolicy {
 pub struct Measurement {
     pub reading: SensorReading,
     /// XYZ in cd/m², computed with the calibration active at the time.
+    /// For room light ([`Session::measure_ambient`]) it is in lux instead.
     pub xyz: Xyz,
 }
 
@@ -59,6 +60,8 @@ pub struct Session {
     curves: SensorCurves,
     observer: Observer,
     calibration: Calibration,
+    /// For readings through the diffuser. Its XYZ is in lux.
+    ambient_calibration: Calibration,
 }
 
 impl Session {
@@ -85,15 +88,19 @@ impl Session {
         }
 
         let identity = device.identity()?;
-        let curves = device.sensor_curves()?;
+        let FactoryCurves { sensors: curves, diffuser } = device.factory_curves()?;
         let observer = Observer::cie1931();
         let calibration = Calibration::generic(&curves, &observer)?;
+        // Room light can have any spectrum, so it gets a generic matrix too,
+        // for the sensors as they see the world through the diffuser.
+        let ambient_calibration = Calibration::generic(&curves.behind(&diffuser), &observer)?;
         Ok(Session {
             device,
             identity,
             curves,
             observer,
             calibration,
+            ambient_calibration,
         })
     }
 
@@ -126,7 +133,17 @@ impl Session {
         Ok(())
     }
 
-    /// Take one reading.
+    /// Measure the light falling on the diffuser. Y is the illuminance in lux.
+    /// The display's spectral correction plays no part.
+    pub fn measure_ambient(&mut self, settings: &MeasureSettings) -> Result<Measurement, SessionError> {
+        let reading = self.device.measure_ambient(settings)?;
+        Ok(Measurement {
+            reading,
+            xyz: self.ambient_calibration.to_xyz(reading.hz),
+        })
+    }
+
+    /// Take one reading of a display.
     pub fn measure(&mut self, settings: &MeasureSettings) -> Result<Measurement, SessionError> {
         let reading = self.device.measure(settings)?;
         Ok(Measurement {

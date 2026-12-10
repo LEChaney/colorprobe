@@ -21,6 +21,7 @@
 //! | external `0x26` | red sensor curve, 351 × f32 LE, 380..=730 nm, 1 nm step |
 //! | external `0x5A2`| green sensor curve                                     |
 //! | external `0xB1E`| blue sensor curve                                      |
+//! | external `0x10BC`| how much light the ambient diffuser passes, same format |
 
 use thiserror::Error;
 
@@ -41,6 +42,7 @@ const HW_VERSION_LEN: usize = 10;
 
 const CHECKSUM_OFFSET: usize = 2;
 const SENSOR_CURVE_OFFSETS: [usize; 3] = [0x26, 0x5A2, 0xB1E];
+const DIFFUSER_CURVE_OFFSET: usize = 0x10BC;
 const CURVE_POINTS: usize = 351;
 const CURVE_START_NM: f64 = 380.0;
 const CURVE_STEP_NM: f64 = 1.0;
@@ -102,6 +104,31 @@ impl SensorCurves {
     pub fn as_array(&self) -> [&Spectrum; 3] {
         [&self.red, &self.green, &self.blue]
     }
+
+    /// The curves of these sensors with a filter in front of them.
+    pub fn behind(&self, filter: &Spectrum) -> SensorCurves {
+        let filtered = |sensor: &Spectrum| {
+            let values = (0..sensor.values().len())
+                .map(|i| sensor.values()[i] * filter.value_at(sensor.wavelength(i)))
+                .collect();
+            Spectrum::new(sensor.start_nm(), sensor.step_nm(), values)
+        };
+        SensorCurves {
+            red: filtered(&self.red),
+            green: filtered(&self.green),
+            blue: filtered(&self.blue),
+        }
+    }
+}
+
+/// Everything the factory measured about this unit's optics.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FactoryCurves {
+    pub sensors: SensorCurves,
+    /// How the ambient diffuser changes each wavelength. Its scale also turns
+    /// "light arriving from one direction" (cd/m²) into "light falling on the
+    /// diffuser from everywhere" (lux).
+    pub diffuser: Spectrum,
 }
 
 /// Sum of bytes `4..end`, truncated to 16 bits.
@@ -111,8 +138,8 @@ fn checksum(data: &[u8], end: usize) -> u16 {
         .fold(0u16, |acc, &b| acc.wrapping_add(u16::from(b)))
 }
 
-/// Decode the sensor curves from the external EEPROM, verifying its checksum.
-pub fn parse_sensor_curves(data: &[u8]) -> Result<SensorCurves, EepromError> {
+/// Decode the factory curves from the external EEPROM, verifying its checksum.
+pub fn parse_factory_curves(data: &[u8]) -> Result<FactoryCurves, EepromError> {
     if data.len() < EXTERNAL_USED {
         return Err(EepromError::TooShort {
             got: data.len(),
@@ -129,19 +156,17 @@ pub fn parse_sensor_curves(data: &[u8]) -> Result<SensorCurves, EepromError> {
         let values = (0..CURVE_POINTS)
             .map(|i| {
                 let at = offset + 4 * i;
-                let raw = f32::from_le_bytes(data[at..at + 4].try_into().expect("4 bytes"));
-                // Stored as Hz per W/nm; ArgyllCMS divides by 1000 to get
-                // Hz per mW/nm, which keeps the resulting matrix in cd/m².
-                f64::from(raw) / 1000.0
+                f64::from(f32::from_le_bytes(data[at..at + 4].try_into().expect("4 bytes")))
             })
             .collect();
         Spectrum::new(CURVE_START_NM, CURVE_STEP_NM, values)
     };
-    let [r, g, b] = SENSOR_CURVE_OFFSETS;
-    Ok(SensorCurves {
-        red: curve(r),
-        green: curve(g),
-        blue: curve(b),
+    // Stored as Hz per W/nm; ArgyllCMS divides by 1000 to get Hz per mW/nm,
+    // which keeps the resulting matrix in cd/m².
+    let [red, green, blue] = SENSOR_CURVE_OFFSETS.map(|offset| curve(offset).scaled(1.0 / 1000.0));
+    Ok(FactoryCurves {
+        sensors: SensorCurves { red, green, blue },
+        diffuser: curve(DIFFUSER_CURVE_OFFSET),
     })
 }
 
@@ -157,6 +182,10 @@ mod tests {
                 data[offset + 4 * i..offset + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
             }
         }
+        for i in 0..CURVE_POINTS {
+            let at = DIFFUSER_CURVE_OFFSET + 4 * i;
+            data[at..at + 4].copy_from_slice(&0.25f32.to_le_bytes());
+        }
         let sum = checksum(&data, CHECKSUM_END);
         data[2..4].copy_from_slice(&sum.to_le_bytes());
         data
@@ -164,10 +193,12 @@ mod tests {
 
     #[test]
     fn decodes_curves() {
-        let curves = parse_sensor_curves(&fake_external()).unwrap();
+        let FactoryCurves { sensors: curves, diffuser } = parse_factory_curves(&fake_external()).unwrap();
         assert_eq!(curves.red.values().len(), 351);
         assert!((curves.green.value_at(500.0) - 2.0).abs() < 1e-9);
         assert!((curves.blue.value_at(730.0) - 3.0).abs() < 1e-9);
+        assert!((diffuser.value_at(550.0) - 0.25).abs() < 1e-9);
+        assert!((curves.behind(&diffuser).green.value_at(500.0) - 0.5).abs() < 1e-9);
     }
 
     #[test]
@@ -175,7 +206,7 @@ mod tests {
         let mut data = fake_external();
         data[0x30] ^= 0xff;
         assert!(matches!(
-            parse_sensor_curves(&data),
+            parse_factory_curves(&data),
             Err(EepromError::BadChecksum { .. })
         ));
     }

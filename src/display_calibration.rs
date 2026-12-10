@@ -286,6 +286,7 @@ impl Flow {
                     rgb[c] = 255;
                     patches.push(((*name).to_owned(), PatchColor::Untagged8(rgb)));
                 }
+                patches.push(("white".to_owned(), PatchColor::Untagged8([255; 3])));
                 Ok(Some(Batch {
                     title: "Checking how Windows applies it",
                     patches,
@@ -294,14 +295,18 @@ impl Flow {
                 }))
             }
             Phase::Primaries => {
-                let [black, r, g, b] = readings else { return Err("expected 4 readings".into()) };
+                let [black, r, g, b, white] = readings else { return Err("expected 5 readings".into()) };
                 let col = |p: &Xyz| [p.x - black.x, p.y - black.y, p.z - black.z];
                 let measured = Mat3::from_columns(col(r), col(g), col(b));
                 let (Some(model), Some(first), Some(target)) = (&self.model, &self.first, &self.target) else {
                     return Err("calibration state lost".into());
                 };
+                let sum = Xyz::from_array(measured.apply([1.0; 3]));
+                let (target, note) = balanced_target(model, target, sum, Xyz::from_array(col(white)));
+                self.report.push_str(&note);
                 let refined =
-                    cal::refine_matrix(first, &measured, target).ok_or("measured primaries are not independent")?;
+                    cal::refine_matrix(first, &measured, &target).ok_or("measured primaries are not independent")?;
+                let refined = cal::fit_white_in_range(model, &refined);
                 let _ = writeln!(self.report, "Matrix after pass 1:\n{}\nRefined:\n{}", fmt_mat(first), fmt_mat(&refined));
                 check_refinement(first, &refined)?;
                 let profile = cal::calibrated_profile(model, self.targets, &refined, format!("colorprobe calibration {}", timestamp()));
@@ -835,6 +840,25 @@ fn srgb_patches() -> Vec<(String, PatchColor)> {
 }
 
 /// Where profile files are written before installing (a copy stays there).
+/// [`cal::balance_target`], unless its gains are too large to be the panel's
+/// own unevenness. Also returns a line for the report.
+fn balanced_target(model: &NativeModel, target: &Mat3, sum: Xyz, white: Xyz) -> (Mat3, String) {
+    let readings = format!("
+White: red + green + blue give {}, white measured {}", fmt_xy(sum.xy()), fmt_xy(white.xy()));
+    match cal::balance_target(model, target, sum, white) {
+        Some((balanced, [r, g, b])) if [r, g, b].iter().all(|g| (0.95..=1.05).contains(g)) => {
+            (balanced, format!("{readings}; channel gains {r:.3} {g:.3} {b:.3}
+"))
+        }
+        Some((_, [r, g, b])) => {
+            (*target, format!("{readings}; gains {r:.3} {g:.3} {b:.3} are implausible, white left uncorrected
+"))
+        }
+        None => (*target, format!("{readings}; could not balance white
+")),
+    }
+}
+
 fn save_path(name: &str) -> std::io::Result<PathBuf> {
     let dir = std::env::current_dir()?.join("calibrations");
     std::fs::create_dir_all(&dir)?;

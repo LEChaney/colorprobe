@@ -251,6 +251,36 @@ pub fn refine_matrix(current: &Mat3, measured: &Mat3, target: &Mat3) -> Option<M
     Some(*current * s * measured.inverse()? * *target * s.inverse()?)
 }
 
+/// Adjust `target` so that white lands where it should, not just red, green
+/// and blue.
+///
+/// [`refine_matrix`] gets the three primaries right and assumes white is
+/// their sum. Real panels deviate: full sRGB red also drives green and blue a
+/// little, and small errors at those low levels get "corrected" in a way that
+/// adds up to a tint in white. `sum` is what the primaries added up to and
+/// `white` what white really measured, both with the same matrix installed
+/// and black subtracted. Each panel channel's share of the target is changed
+/// by the ratio of the two, also returned. `None` if the readings make no sense.
+pub fn balance_target(model: &NativeModel, target: &Mat3, sum: Xyz, white: Xyz) -> Option<(Mat3, [f64; 3])> {
+    let to_channels = model.matrix().inverse()?;
+    let want = to_channels.apply(sum.to_array());
+    let got = to_channels.apply(white.to_array());
+    if want.iter().chain(&got).any(|v| !v.is_finite() || *v <= 0.0) {
+        return None;
+    }
+    let gains: [f64; 3] = std::array::from_fn(|c| want[c] / got[c]);
+    Some((model.matrix() * Mat3::diagonal(gains) * to_channels * *target, gains))
+}
+
+/// Dim `matrix` just enough that white asks no panel channel for more than
+/// full, which would clip and tint it.
+pub fn fit_white_in_range(model: &NativeModel, matrix: &Mat3) -> Mat3 {
+    let white = matrix.apply(D65.to_xyz(model.white().y).to_array());
+    let Some(to_channels) = model.matrix().inverse() else { return *matrix };
+    let peak = to_channels.apply(white).into_iter().fold(1.0, f64::max);
+    scale(*matrix, 1.0 / peak)
+}
+
 /// The MHC2 lookup tables: for each encoded signal v, the panel signal
 /// that gives the light the target tone curve promises for v.
 pub fn lookup_tables(model: &NativeModel, tone: TransferFunction, size: usize) -> [Vec<f64>; 3] {
@@ -442,6 +472,35 @@ mod tests {
         for (a, b) in after.0.iter().flatten().zip(target.0.iter().flatten()) {
             assert!((a - b).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn balancing_puts_white_on_target_when_the_panel_does_not_add_up() {
+        // White comes out with less red and more blue than the sum of the
+        // primaries, as measured on a real panel.
+        let model = native(&fake_panel());
+        let target = target_matrix(&model, WhiteTarget::D65);
+        let n = model.matrix();
+        let uneven = n * Mat3::diagonal([0.985, 1.002, 1.008]) * n.inverse().unwrap();
+        let s = RgbSpace::srgb().rgb_to_xyz();
+        let q = Mat3::diagonal([model.white().y; 3]);
+        let white_of = |m: &Mat3| Xyz::from_array((uneven * q * *m * s).apply([1.0; 3]));
+
+        let first = initial_matrix(&model, &target);
+        let primaries = q * first * s;
+        let sum = Xyz::from_array(primaries.apply([1.0; 3]));
+        let (balanced, gains) = balance_target(&model, &target, sum, white_of(&first)).unwrap();
+        assert!((gains[0] - 1.0 / 0.985).abs() < 1e-6, "{gains:?}");
+        let refined = refine_matrix(&first, &primaries, &balanced).unwrap();
+
+        let before = white_of(&first).xy().unwrap();
+        let after = white_of(&refined).xy().unwrap();
+        assert!((before.x - D65.x).abs() > 0.001);
+        assert!((after.x - D65.x).abs() < 1e-6 && (after.y - D65.y).abs() < 1e-6, "{after:?}");
+
+        let fitted = fit_white_in_range(&model, &refined);
+        let drive = n.inverse().unwrap().apply((q * fitted * s).apply([1.0; 3]));
+        assert!(drive.iter().all(|&d| d <= 1.0 + 1e-9), "{drive:?}");
     }
 
     #[test]

@@ -72,6 +72,13 @@ enum Command {
         #[arg(long)]
         test_profile: Option<String>,
     },
+    /// Clear calibration curves (vcgt) an older profile left in the graphics
+    /// card, by loading straight lines. Profiles are not touched; a profile
+    /// that contains such curves loads them again when it becomes active.
+    ClearCurves {
+        /// The display to clear (e.g. DISPLAY2, as `displays` lists it).
+        display: String,
+    },
     /// Measure one of the monitor's own color presets the way an uncalibrated
     /// user gets it: sRGB accuracy with no profile, ACM off and on. Select
     /// the preset on the monitor first. The profile and ACM are restored after.
@@ -206,6 +213,7 @@ fn main() -> Result<()> {
             };
             calibrate::run(ccss.as_deref(), Targets { white, tone }, skip_baseline, display.as_deref())
         }
+        Command::ClearCurves { display } => clear_curves(&display),
         Command::PresetTest { preset, ccss, display } => preset_test::run(ccss.as_deref(), &preset, display.as_deref()),
         Command::Ramp { ccss, from, to, steps } => display_test::ramp(ccss.as_deref(), from, to, steps),
         Command::Patches { ccss, colors } => {
@@ -223,6 +231,23 @@ fn main() -> Result<()> {
             test_profile,
         } => display_test::run(ccss.as_deref(), !no_native, &spaces, profile_ab, test_profile.as_deref()),
     }
+}
+
+fn clear_curves(display: &str) -> Result<()> {
+    use colorprobe::platform::{self, GammaRamp};
+    let device = if display.starts_with(r"\\") { display.to_owned() } else { format!(r"\\.\{display}") };
+    let info = platform::display_named(&device).with_context(|| format!("no active display named {display}"))?;
+    let before = platform::gamma_ramp(&device).context("could not read the graphics card's curves")?;
+    if before == GammaRamp::linear() {
+        println!("{}: the curves are already straight lines.", info.short_name());
+        return Ok(());
+    }
+    platform::set_gamma_ramp(&device, &GammaRamp::linear()).map_err(anyhow::Error::msg)?;
+    if !platform::gamma_ramp(&device).is_some_and(|r| r.is_linear()) {
+        bail!("Windows accepted the request but the old curves are still loaded");
+    }
+    println!("{}: curves cleared (they were {}).", info.short_name(), if before.is_linear() { "almost straight" } else { "not straight" });
+    Ok(())
 }
 
 fn info() -> Result<()> {

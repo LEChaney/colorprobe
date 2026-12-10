@@ -10,6 +10,10 @@
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   #patch { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #000; }
   #patch img { display: none; width: 100%; height: 100%; image-rendering: pixelated; }
+  /* Nothing may react to the mouse over a patch: browser extensions and image
+     tools draw buttons over pictures, and the pointer itself is in the way. */
+  #patch { pointer-events: none; }
+  html.measuring { cursor: none; }
   #info { position: fixed; left: 8px; top: 8px; right: 8px; font: 14px/1.4 system-ui, sans-serif;
           color: #888; background: rgba(0,0,0,0.75); padding: 10px; border-radius: 6px; }
   #info.hidden { display: none; }
@@ -100,6 +104,7 @@ async function poll() {
       await apply(s);
       seq = s.seq;
       if (s.kind !== "none") info.classList.add("hidden");
+      document.documentElement.classList.toggle("measuring", s.kind === "css" || s.kind === "img");
       await fetch("/shown?seq=" + s.seq, { method: "POST" });
     }
   } catch (e) {

@@ -919,7 +919,7 @@ fn check_hdr_profile_applied(first: &Mat3, bare: &[Xyz; 3], now: &[Xyz; 3]) -> R
         .fold(0.0, f64::max);
     if expected > 0.02 && moved < expected / 5.0 {
         return Err(format!(
-            "Windows made the profile the HDR default but isn't applying it: the colors moved {:.1}% where the              pass 1 profile should have moved them about {:.0}%. Some displays and drivers ignore MHC2 profiles              in HDR",
+            "Windows made the profile the HDR default but isn't applying it: the colors moved {:.1}% where the pass 1 profile should have moved them about {:.0}%. Some displays and drivers ignore MHC2 profiles              in HDR",
             moved * 100.0,
             expected * 100.0
         ));

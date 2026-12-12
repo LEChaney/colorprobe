@@ -141,7 +141,10 @@ pub fn build(options: &SceneOptions, observer: &Observer) -> Scene {
         }
         for nm in (400..=680).step_by(20) {
             let p = at(f64::from(nm));
-            let ray = [1e-4, 0.5, 1.0].map(|t| adapt(p.map(|v| v * t))).to_vec();
+            // Enough points for the ray to bend where the mapping does (xyY, Lab).
+            let ray = (0..=16)
+                .map(|i| adapt(p.map(|v| v * (f64::from(i) / 16.0).max(1e-4))))
+                .collect();
             lines.push(Line { points: ray, color: swatch(p).gamma_multiply(0.35), width: 1.0 });
             markers.push(Marker { xyz: adapt(p), label: format!("{nm}"), color: swatch(p), label_left: false });
         }
@@ -207,7 +210,12 @@ pub fn build(options: &SceneOptions, observer: &Observer) -> Scene {
 /// Where a point is plotted: its XYZ position blended with its position in
 /// the chosen coordinates.
 pub fn place(options: &SceneOptions, xyz: [f64; 3]) -> [f64; 3] {
-    let white = [D65.x, D65.y];
+    // Everything is already redrawn for an eye adapted to E, so E is Lab's
+    // white: the viewer's own white is neutral, a* = b* = 0.
+    let white = match options.coordinates {
+        Coordinates::Lab => [E.x, E.y],
+        _ => [D65.x, D65.y],
+    };
     let target = options.coordinates.from_xyz(xyz, white);
     lerp3(xyz, target, options.morph)
 }

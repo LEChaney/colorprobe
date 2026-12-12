@@ -65,7 +65,7 @@ Display Pro HL on Windows 11.
 * **See color spaces in 3D.** The Color spaces tab shows the visible colors
   (the spectrum as rays from black), the sRGB, P3, Rec.2020 and your
   measured panel gamuts, and the D65 and D50 whites in XYZ, xyY, CIE 1931 RGB,
-  cone (LMS) or Bradford coordinates. One slider morphs XYZ into the chosen
+  cone (LMS), Bradford or CIELAB coordinates. One slider morphs XYZ into the chosen
   space; another picks the white the viewer is adapted to (Bradford, von
   Kries or plain XYZ scaling) and shows the eye's per-channel gains.
 * **Measure other devices through their browser.** The Web probe tab serves a

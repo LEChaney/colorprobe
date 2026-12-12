@@ -41,6 +41,16 @@ pub fn coordinates(c: Coordinates) -> &'static str {
              in places. With these channels a plain per-axis scaling predicts how colors look \
              after adaptation best, so ICC profiles use it."
         }
+        Coordinates::Lab => {
+            "CIELAB stretches XYZ so that equal distances look roughly equally different. L* is \
+             lightness (black 0 to white 100, drawn here as 0 to 1), a* runs green to red and b* \
+             blue to yellow, so every gray sits on the central axis. It is not linear: a cube root \
+             squeezes the bright end and spreads out the dark one, so the gamut boxes bend, and \
+             mixes of two lights are no longer straight lines. Lab needs a white to count as \
+             neutral. Here that is the viewer's white below (so with D65 chosen, D65 sits on the \
+             gray axis). Lab itself adapts by scaling X, Y and Z, the weakest model; this view \
+             adapts first with the model you pick. Color differences (ΔE) are measured in Lab."
+        }
     }
 }
 

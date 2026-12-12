@@ -253,7 +253,12 @@ fn view(ui: &mut Ui, s: &mut SpacesState, panel_space: Option<RgbSpace>) {
     for (i, name) in names.iter().enumerate() {
         let mut end = [0.0; 3];
         end[i] = 1.0;
-        let (a, b) = (proj.project([0.0; 3]), proj.project(end));
+        // a* and b* run both ways: green to red, blue to yellow.
+        let mut start = [0.0; 3];
+        if s.morph >= 0.5 && s.coordinates.has_opposing_axes() && i != 1 {
+            start[i] = -1.0;
+        }
+        let (a, b) = (proj.project(start), proj.project(end));
         painter.line_segment([a, b], Stroke::new(1.0, weak));
         painter.text(b, Align2::LEFT_BOTTOM, *name, FontId::proportional(14.0), weak);
     }

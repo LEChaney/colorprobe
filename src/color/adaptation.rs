@@ -11,6 +11,7 @@
 //! sharper, less overlapping channels and predicts adaptation better. ICC
 //! profiles use Bradford. Scaling X, Y and Z directly is the naive version.
 
+use super::difference::Lab;
 use super::matrix::Mat3;
 use super::xyz::Xyz;
 
@@ -105,11 +106,19 @@ pub enum Coordinates {
     CieRgb,
     Cones,
     Bradford,
+    /// CIELAB, scaled by 1/100 so lightness runs 0..1 like Y.
+    Lab,
 }
 
 impl Coordinates {
-    pub const ALL: [Coordinates; 5] =
-        [Coordinates::Xyz, Coordinates::XyY, Coordinates::CieRgb, Coordinates::Cones, Coordinates::Bradford];
+    pub const ALL: [Coordinates; 6] = [
+        Coordinates::Xyz,
+        Coordinates::XyY,
+        Coordinates::CieRgb,
+        Coordinates::Cones,
+        Coordinates::Bradford,
+        Coordinates::Lab,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -118,6 +127,7 @@ impl Coordinates {
             Coordinates::CieRgb => "CIE 1931 RGB",
             Coordinates::Cones => "Cone responses (LMS)",
             Coordinates::Bradford => "Bradford sharpened cones",
+            Coordinates::Lab => "CIELAB (perceptual)",
         }
     }
 
@@ -128,12 +138,20 @@ impl Coordinates {
             Coordinates::CieRgb => ["R", "G", "B"],
             Coordinates::Cones => ["L", "M", "S"],
             Coordinates::Bradford => ["ρ", "γ", "β"],
+            Coordinates::Lab => ["a*", "L*", "b*"],
         }
+    }
+
+    /// Whether the first and third axes run both ways from a neutral center,
+    /// as a* and b* do.
+    pub fn has_opposing_axes(self) -> bool {
+        self == Coordinates::Lab
     }
 
     /// Coordinates of an XYZ color in this system. Black has no
     /// chromaticity; in xyY it is placed under `white`. xyY is returned as
-    /// (x, Y, y) so luminance is the second, "up" axis like Y in XYZ.
+    /// (x, Y, y) so luminance is the second, "up" axis like Y in XYZ. Lab is
+    /// returned as (a*, L*, b*) / 100, relative to `white` at Y = 1.
     pub fn from_xyz(self, xyz: [f64; 3], white: [f64; 2]) -> [f64; 3] {
         match self {
             Coordinates::Xyz => xyz,
@@ -148,6 +166,11 @@ impl Coordinates {
             Coordinates::CieRgb => CIE_RGB.apply(xyz),
             Coordinates::Cones => HUNT_POINTER_ESTEVEZ.apply(xyz),
             Coordinates::Bradford => BRADFORD.apply(xyz),
+            Coordinates::Lab => {
+                let white = super::xyz::Xy::new(white[0], white[1]).to_xyz(1.0);
+                let lab = Lab::from_xyz(Xyz::from_array(xyz), white);
+                [lab.a / 100.0, lab.l / 100.0, lab.b / 100.0]
+            }
         }
     }
 }
@@ -183,6 +206,19 @@ mod tests {
     fn cie_rgb_of_equal_energy_white_is_neutral() {
         let rgb = CIE_RGB.apply([1.0, 1.0, 1.0]);
         assert!((rgb[0] - rgb[1]).abs() < 1e-3 && (rgb[1] - rgb[2]).abs() < 1e-3, "{rgb:?}");
+    }
+
+    #[test]
+    fn lab_puts_white_on_top_of_the_neutral_axis() {
+        use crate::color::temperature::D65;
+        let white = [D65.x, D65.y];
+        let lab = Coordinates::Lab.from_xyz(D65.to_xyz(1.0).to_array(), white);
+        assert!((lab[1] - 1.0).abs() < 1e-9 && lab[0].abs() < 1e-9 && lab[2].abs() < 1e-9, "{lab:?}");
+        // sRGB red: L* 53.2, a* 80.1, b* 67.2.
+        let red = Coordinates::Lab.from_xyz([0.4124, 0.2126, 0.0193], white);
+        for (got, want) in red.into_iter().zip([0.801, 0.532, 0.672]) {
+            assert!((got - want).abs() < 2e-3, "{red:?}");
+        }
     }
 
     #[test]

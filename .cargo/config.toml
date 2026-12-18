@@ -1,0 +1,4 @@
+# Link the C runtime into the program, so colorprobe.exe runs on a PC
+# without the Visual C++ Redistributable (see scripts/make-portable.ps1).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

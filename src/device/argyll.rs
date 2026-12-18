@@ -39,6 +39,12 @@ fn candidate_dirs() -> Vec<PathBuf> {
 
     // DisplayCAL keeps its own download: %APPDATA%\DisplayCAL\dl\Argyll_V*\bin
     let mut roots: Vec<PathBuf> = Vec::new();
+    // A portable folder: spotread.exe next to colorprobe, or an Argyll_V*
+    // folder beside it.
+    if let Some(dir) = crate::portable::app_dir() {
+        dirs.insert(0, dir.clone());
+        roots.push(dir);
+    }
     if let Some(appdata) = std::env::var_os("APPDATA") {
         roots.push(PathBuf::from(appdata).join("DisplayCAL").join("dl"));
     }

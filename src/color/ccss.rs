@@ -168,6 +168,10 @@ pub fn discover_files() -> Vec<std::path::PathBuf> {
     use std::path::PathBuf;
 
     let mut roots: Vec<PathBuf> = Vec::new();
+    // A portable folder carries its corrections next to colorprobe.
+    if let Some(dir) = crate::portable::app_dir() {
+        roots.push(dir.join("ccss"));
+    }
     for var in ["APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME"] {
         if let Some(base) = std::env::var_os(var).map(PathBuf::from) {
             roots.push(base.join("DisplayCAL"));

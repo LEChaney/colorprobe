@@ -65,25 +65,31 @@ impl std::str::FromStr for UnlockKey {
     }
 }
 
+/// Name of the key file, in the config folder or next to colorprobe.
+const KEY_FILE_NAME: &str = "unlock_keys.txt";
+
 /// Where the key file lives: `<config dir>/colorprobe/unlock_keys.txt`.
 pub fn key_file_path() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("colorprobe").join("unlock_keys.txt"))
+    Some(base.join("colorprobe").join(KEY_FILE_NAME))
 }
 
 /// Collect the user's keys from the environment variable and the key file.
 ///
-/// The key file holds one key per line; `#` starts a comment.
+/// The key file is read from the config folder and from colorprobe's own
+/// folder. It holds one key per line; `#` starts a comment.
 pub fn load_user_keys() -> Vec<UnlockKey> {
     let mut text = std::env::var(KEY_ENV_VAR).unwrap_or_default().replace(',', "\n");
-    if let Some(path) = key_file_path()
-        && let Ok(file) = std::fs::read_to_string(path) {
+    let beside_app = crate::portable::app_dir().map(|dir| dir.join(KEY_FILE_NAME));
+    for path in [key_file_path(), beside_app].into_iter().flatten() {
+        if let Ok(file) = std::fs::read_to_string(path) {
             text.push('\n');
             text.push_str(&file);
         }
+    }
     text.lines()
         .map(|line| line.split('#').next().unwrap_or("").trim())
         .filter(|line| !line.is_empty())

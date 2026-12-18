@@ -295,6 +295,12 @@ fn clear_curves(display: &str) -> Result<()> {
 }
 
 fn info() -> Result<()> {
+    // What this PC offers, before connecting (a locked instrument stops there).
+    match colorprobe::device::argyll::find_spotread() {
+        Some(path) => println!("ArgyllCMS: {}", path.display()),
+        None => println!("ArgyllCMS: not found (needed only to unlock the instrument)"),
+    }
+    println!("Spectral corrections found: {}\n", colorprobe::color::ccss::discover_files().len());
     let session = Session::connect(UnlockPolicy::UserKeysOnly)?;
     let id = session.identity();
     println!("Product:   {}", id.product_name.trim());

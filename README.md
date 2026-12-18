@@ -113,6 +113,21 @@ Then:
    how much the white point moves: that is the error a wrong choice causes.
    The app asks you to confirm the choice before the first reading.
 
+### Portable copy
+
+To run colorprobe on another PC without installing anything:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\make-portable.ps1
+```
+
+It builds `dist\colorprobe-portable` and a zip of it: `colorprobe.exe` (one
+file, with the C runtime built in, for 64-bit Windows 10 or 11), ArgyllCMS's
+`spotread.exe` from your PC for unlocking, and your `.ccss` corrections in a
+`ccss` folder. colorprobe looks for all three next to itself, and also for an
+`unlock_keys.txt`, which the script never copies. The corrections and
+ArgyllCMS have their own licenses, so keep the zip for your own use.
+
 ### Command line
 
 ```text
@@ -151,9 +166,10 @@ projects not to publish them. There are two ways to unlock instead:
 * **ArgyllCMS (easiest).** If ArgyllCMS is installed (DisplayCAL downloads it
   automatically), colorprobe runs its `spotread` once. That unlocks the
   instrument, and it stays unlocked until it is unplugged. colorprobe looks in
-  `PATH`, DisplayCAL's download folder and `C:\Program Files\Argyll*`.
+  its own folder, `PATH`, DisplayCAL's download folder and `C:\Program Files\Argyll*`.
 * **Your own key.** Put a key for your instrument (16 hex digits, the two
-  32-bit words `k0` then `k1`) in `%APPDATA%\colorprobe\unlock_keys.txt` (one
+  32-bit words `k0` then `k1`) in `%APPDATA%\colorprobe\unlock_keys.txt` or next to
+  colorprobe.exe (one
   per line, `#` comments allowed), or in the `COLORPROBE_UNLOCK_KEYS`
   environment variable. The key file is ignored by git.
 

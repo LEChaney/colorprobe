@@ -21,5 +21,6 @@ pub mod display_calibration;
 pub mod explain;
 pub mod gui;
 pub mod platform;
+pub mod portable;
 pub mod session;
 pub mod web_probe;

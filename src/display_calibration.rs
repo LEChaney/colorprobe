@@ -52,6 +52,10 @@ pub const PROFILE_SETTLE: Duration = Duration::from_secs(4);
 const WHITE_SETTLE: Duration = Duration::from_secs(3);
 /// Give up if Windows hasn't loaded a new profile after this long.
 pub const PROFILE_TIMEOUT: Duration = Duration::from_secs(60);
+/// If Windows still hasn't loaded it after this long, set it as the default
+/// and reload once more: Windows sometimes misses the first change, notably
+/// on a display that had no profile at all before.
+pub const PROFILE_NUDGE: Duration = Duration::from_secs(15);
 
 /// A profile Windows must have loaded before a batch is measured.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +66,10 @@ pub struct ProfileWait {
     /// once the profile is in use. `None` without Auto Color Management:
     /// there DXGI may go on reporting what the monitor says about itself.
     pub red: Option<Xy>,
+    /// Whether the profile is for HDR (the advanced color list).
+    pub hdr: bool,
+    /// Whether [`ProfileWait::nudge`] has run.
+    pub nudged: bool,
 }
 
 impl ProfileWait {
@@ -74,6 +82,33 @@ impl ProfileWait {
         };
         platform::dxgi_colorimetry(&self.device)
             .is_some_and(|d| (d.red.x - red.x).abs() < 0.002 && (d.red.y - red.y).abs() < 0.002)
+    }
+
+    /// Ask Windows again to use the profile, once: make it the default
+    /// again and reload the display's color pipeline (the screen blanks
+    /// briefly). Errors are ignored; [`ProfileWait::loaded`] decides.
+    pub fn nudge(&mut self) {
+        if self.nudged {
+            return;
+        }
+        self.nudged = true;
+        let _ = platform::set_default_association(&self.device, &self.name, self.hdr);
+        let _ = platform::reload_active_profile(&self.device);
+    }
+
+    /// Why the wait gave up, for the error message.
+    pub fn failure(&self) -> String {
+        let Some(red) = self.red else {
+            let now = platform::profile_setup(&self.device).and_then(|s| s.default_profile);
+            return format!("Windows reports {} as the default profile.", now.as_deref().unwrap_or("no profile"));
+        };
+        match platform::dxgi_colorimetry(&self.device) {
+            Some(d) => format!(
+                "Windows still reports red at ({:.4}, {:.4}); with the new profile it would be ({:.4}, {:.4}).",
+                d.red.x, d.red.y, red.x, red.y
+            ),
+            None => "Windows doesn't report this display's colors.".into(),
+        }
     }
 }
 
@@ -569,7 +604,13 @@ impl Flow {
     /// Wait for the already installed pass-through profile (again).
     fn passthrough_wait(&self) -> Result<ProfileWait, String> {
         let red = cal::passthrough_profile().red.xy().ok_or("the pass-through profile has no red primary")?;
-        Ok(ProfileWait { device: self.device.clone(), name: self.pass_name.clone(), red: (!self.unmanaged).then_some(red) })
+        Ok(ProfileWait {
+            device: self.device.clone(),
+            name: self.pass_name.clone(),
+            red: (!self.unmanaged).then_some(red),
+            hdr: self.hdr,
+            nudged: false,
+        })
     }
 
     /// Without ACM, `after` is what color-managed apps show and `raw` what
@@ -629,7 +670,7 @@ impl Flow {
         platform::reload_active_profile(&self.device)?;
         // As Windows reads it from the file, which can differ slightly from what we asked for.
         let red = IccProfile::parse(&bytes).map_err(|e| e.to_string())?.red.ok_or("the profile's red primary has no chromaticity")?;
-        Ok(ProfileWait { device: self.device.clone(), name: name.to_owned(), red: (!self.unmanaged).then_some(red) })
+        Ok(ProfileWait { device: self.device.clone(), name: name.to_owned(), red: (!self.unmanaged).then_some(red), hdr: self.hdr, nudged: false })
     }
 }
 

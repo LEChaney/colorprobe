@@ -58,16 +58,20 @@ pub fn run(ccss: Option<&Path>, targets: Targets, steps: Steps, only: Option<&st
         } else {
             eprintln!("\n{} ({} patches)", batch.title, batch.patches.len());
         }
-        if let Some(wait) = &batch.wait_for {
+        if let Some(mut wait) = batch.wait_for.clone() {
             let start = std::time::Instant::now();
             while !wait.loaded() {
                 if start.elapsed() > display_calibration::PROFILE_TIMEOUT {
                     break;
                 }
+                if start.elapsed() > display_calibration::PROFILE_NUDGE && !wait.nudged {
+                    eprintln!("Windows hasn't started using {} yet; asking again.", wait.name);
+                    wait.nudge();
+                }
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
             if !wait.loaded() {
-                eprintln!("\nWindows did not start using {} in time.", wait.name);
+                eprintln!("\nWindows did not start using {} in time. {}", wait.name, wait.failure());
                 flow.abort();
                 println!("{}", flow.report());
                 runner.window.send(&Command::Quit);

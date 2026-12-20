@@ -989,22 +989,27 @@ Cancelled: the previous profile is the default again.", flow.report()));
                 }
             }
         } else if let Some(run) = self.check.as_mut() {
-            if let Some((wait, deadline)) = &run.wait_profile {
+            if let Some((wait, deadline)) = &mut run.wait_profile {
                 // Calibration: measure only once Windows uses the new profile.
                 if wait.loaded() {
                     run.wait_profile = None;
                     run.measure_after = Instant::now() + display_calibration::PROFILE_SETTLE;
                 } else if Instant::now() > *deadline {
                     let name = wait.name.clone();
+                    let why = wait.failure();
                     self.check = None;
                     self.abort_display_calibration();
                     self.error = Some(format!(
                         "Windows did not start using {name} within {} s, so the calibration stopped and your \
-                         previous profile is the default again.",
+                         previous profile is the default again. {why}",
                         display_calibration::PROFILE_TIMEOUT.as_secs()
                     ));
                     return;
                 } else {
+                    let waited = display_calibration::PROFILE_TIMEOUT.saturating_sub(deadline.saturating_duration_since(Instant::now()));
+                    if waited > display_calibration::PROFILE_NUDGE && !wait.nudged {
+                        wait.nudge();
+                    }
                     ctx.request_repaint_after(Duration::from_millis(250));
                     return;
                 }

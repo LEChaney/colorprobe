@@ -230,6 +230,25 @@ pub fn expected_gamma_ramp(device_name: &str) -> GammaRamp {
         .map_or_else(GammaRamp::linear, |curves| GammaRamp::from_curves(&curves))
 }
 
+/// The installed profiles whose calibration curves (vcgt) are the ones in
+/// `ramp`: where leftover curves most likely came from.
+pub fn profiles_with_curves(ramp: &GammaRamp) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(color_directory()) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|path| {
+            IccProfile::load(path)
+                .ok()
+                .and_then(|p| p.vcgt)
+                .is_some_and(|curves| GammaRamp::from_curves(&curves).matches(ramp))
+        })
+        .filter_map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    names
+}
+
 /// Make Windows actually use the display's current default profile, then
 /// refresh the graphics card curves.
 ///

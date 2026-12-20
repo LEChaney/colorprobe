@@ -488,6 +488,12 @@ fn print_color_sources(device_name: &str) {
             "LEFTOVERS that don't belong to the active profile; `clear-curves` removes them"
         };
         println!("  Curves:    {state}");
+        if !ramp.is_linear() {
+            match colorprobe::platform::profiles_with_curves(&ramp).as_slice() {
+                [] => println!("             (no installed profile has these curves; another program loaded them)"),
+                names => println!("             they are the curves (vcgt) of: {}", names.join(", ")),
+            }
+        }
     }
     if let Some(s) = &sources.setup {
         println!(

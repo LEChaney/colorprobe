@@ -39,6 +39,7 @@ use crate::color::white_balance::{HdrLevel, WhiteBalance};
 use crate::color::xyz::{Xy, Xyz};
 use crate::color::gamut::Triangle;
 use crate::explain::accuracy::{self, SpaceResult, TestSpace};
+use crate::explain::color_source::{DisplaySources, DxgiSource};
 use crate::explain::tone_curve::{SDR_CODES, ToneCurve};
 use crate::platform::{self, ColorMode, DisplayInfo};
 
@@ -63,8 +64,9 @@ pub struct ProfileWait {
     pub device: String,
     pub name: String,
     /// The red primary the profile declares, which Windows reports (DXGI)
-    /// once the profile is in use. `None` without Auto Color Management:
-    /// there DXGI may go on reporting what the monitor says about itself.
+    /// once the profile is in use. `None` where DXGI doesn't follow the
+    /// profile (some displays without Auto Color Management go on reporting
+    /// what the monitor says about itself): then only the default is checked.
     pub red: Option<Xy>,
     /// Whether the profile is for HDR (the advanced color list).
     pub hdr: bool,
@@ -75,23 +77,34 @@ pub struct ProfileWait {
 impl ProfileWait {
     /// Is Windows using the profile yet?
     pub fn loaded(&self) -> bool {
-        let Some(red) = self.red else {
-            return platform::profile_setup(&self.device)
+        let is_default = || {
+            platform::profile_setup(&self.device)
                 .and_then(|s| s.default_profile)
-                .is_some_and(|p| p.eq_ignore_ascii_case(&self.name));
+                .is_some_and(|p| p.eq_ignore_ascii_case(&self.name))
         };
-        platform::dxgi_colorimetry(&self.device)
+        let Some(red) = self.red else { return is_default() };
+        (self.hdr || is_default())
+            && platform::dxgi_colorimetry(&self.device)
             .is_some_and(|d| (d.red.x - red.x).abs() < 0.002 && (d.red.y - red.y).abs() < 0.002)
     }
 
-    /// Ask Windows again to use the profile, once: make it the default
-    /// again and reload the display's color pipeline (the screen blanks
-    /// briefly). Errors are ignored; [`ProfileWait::loaded`] decides.
+    /// Ask Windows again to use the profile, once: make another associated
+    /// profile the default for a moment, then this one again (setting the
+    /// same default twice can be ignored), and reload the display's color
+    /// pipeline (the screen blanks briefly). Errors are ignored;
+    /// [`ProfileWait::loaded`] decides.
     pub fn nudge(&mut self) {
         if self.nudged {
             return;
         }
         self.nudged = true;
+        if !self.hdr {
+            let profiles = platform::profile_setup(&self.device).map(|s| s.profiles).unwrap_or_default();
+            if let Some(other) = profiles.iter().find(|p| !p.eq_ignore_ascii_case(&self.name)) {
+                let _ = platform::set_default_association(&self.device, other, false);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
         let _ = platform::set_default_association(&self.device, &self.name, self.hdr);
         let _ = platform::reload_active_profile(&self.device);
     }
@@ -188,6 +201,9 @@ pub struct Flow {
     /// SDR without Auto Color Management: Windows passes values through, and
     /// apps do any color conversion.
     unmanaged: bool,
+    /// Without ACM: whether DXGI reported the default profile's primaries
+    /// before the last profile change, so it can tell when the next applies.
+    dxgi_tracked: bool,
     built_in: bool,
     /// SDR white in HDR mode (cd/m²): the patch window's scRGB 1.0.
     sdr_white: f64,
@@ -266,6 +282,7 @@ impl Flow {
             report: String::new(),
             hdr,
             unmanaged: display.mode == ColorMode::Sdr,
+            dxgi_tracked: false,
             built_in: display.built_in,
             sdr_white,
             hdr_model: None,
@@ -610,7 +627,7 @@ impl Flow {
         Ok(ProfileWait {
             device: self.device.clone(),
             name: self.pass_name.clone(),
-            red: (!self.unmanaged).then_some(red),
+            red: (!self.unmanaged || self.dxgi_tracked).then_some(red),
             hdr: self.hdr,
             nudged: false,
         })
@@ -664,6 +681,14 @@ impl Flow {
     /// Write `profile` to a file, install it, and make it the display's
     /// default. Returns what to wait for before measuring with it.
     fn install_as_default(&mut self, name: &str, profile: &DisplayProfile) -> Result<ProfileWait, String> {
+        // Without ACM, DXGI follows the profile on some displays only; check
+        // before changing anything whether it follows the current one.
+        if self.unmanaged {
+            self.dxgi_tracked = matches!(
+                DisplaySources::read(&self.device).dxgi_match,
+                Some(DxgiSource::Mhc2Profile(_) | DxgiSource::ProfileMatrix(_))
+            );
+        }
         let path = save_path(name).map_err(|e| e.to_string())?;
         let bytes = profile.to_bytes();
         std::fs::write(&path, &bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
@@ -673,7 +698,7 @@ impl Flow {
         platform::reload_active_profile(&self.device)?;
         // As Windows reads it from the file, which can differ slightly from what we asked for.
         let red = IccProfile::parse(&bytes).map_err(|e| e.to_string())?.red.ok_or("the profile's red primary has no chromaticity")?;
-        Ok(ProfileWait { device: self.device.clone(), name: name.to_owned(), red: (!self.unmanaged).then_some(red), hdr: self.hdr, nudged: false })
+        Ok(ProfileWait { device: self.device.clone(), name: name.to_owned(), red: (!self.unmanaged || self.dxgi_tracked).then_some(red), hdr: self.hdr, nudged: false })
     }
 }
 

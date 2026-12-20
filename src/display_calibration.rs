@@ -206,6 +206,9 @@ pub struct Flow {
     dxgi_tracked: bool,
     /// Whether pass 1 was already re-applied once because it didn't take.
     applied_retried: bool,
+    /// The first white reading of the white adjustment, if it was measured
+    /// a second time.
+    start_white: Option<Xyz>,
     /// How to tell that Windows uses the pass 1 profile.
     first_wait: Option<ProfileWait>,
     built_in: bool,
@@ -288,6 +291,7 @@ impl Flow {
             unmanaged: display.mode == ColorMode::Sdr,
             dxgi_tracked: false,
             applied_retried: false,
+            start_white: None,
             first_wait: None,
             built_in: display.built_in,
             sdr_white,
@@ -337,6 +341,25 @@ impl Flow {
             }
             Phase::WhiteStart => {
                 let [r, g, b, white] = readings else { return Err("expected 4 readings".into()) };
+                // Windows can go on applying the previous profile's correction
+                // for a while after the pass-through becomes the default. If
+                // there was one, ask Windows again and measure a second time.
+                if !self.hdr && self.start_white.is_none() && self.previous_corrects() {
+                    self.start_white = Some(*white);
+                    let mut wait = self.passthrough_wait()?;
+                    wait.nudge();
+                    return Ok(Some(white_start_batch(wait)));
+                }
+                if let (Some(first), Some(a), Some(b)) = (self.start_white, self.start_white.and_then(|w| w.uv()), white.uv()) {
+                    let moved = a.distance(b);
+                    if moved > 0.002 || (white.y - first.y).abs() > 0.02 * first.y {
+                        let _ = writeln!(
+                            self.report,
+                            "The first white reading (Δu′v′ {moved:.4} away) was still through the previous profile; \
+                             asked Windows again and used the second."
+                        );
+                    }
+                }
                 self.white_primaries = Some([*r, *g, *b]);
                 let start = self.judge_white(*white)?;
                 self.white_start = Some(start);
@@ -610,21 +633,20 @@ impl Flow {
         let wait = self.install_as_default(&name, &cal::passthrough_profile())?;
         if self.steps.adjust_white {
             self.phase = Phase::WhiteStart;
-            let full = |label: &str, rgb| (label.to_owned(), PatchColor::Untagged8(rgb));
-            return Ok(Batch {
-                title: "Adjust white: measuring the starting point",
-                patches: vec![
-                    full("red", [255, 0, 0]),
-                    full("green", [0, 255, 0]),
-                    full("blue", [0, 0, 255]),
-                    full("white", [255; 3]),
-                ],
-                settle_first: PROFILE_SETTLE,
-                wait_for: Some(wait),
-            });
+            return Ok(white_start_batch(wait));
         }
         self.phase = Phase::Native;
         Ok(native_batch(wait))
+    }
+
+    /// Whether the profile that was the default before the run corrects the
+    /// display (an MHC2 profile), so measuring through it by mistake would
+    /// matter.
+    fn previous_corrects(&self) -> bool {
+        self.previous
+            .as_ref()
+            .and_then(|name| IccProfile::load(&platform::color_directory().join(name)).ok())
+            .is_some_and(|p| p.mhc2.is_some())
     }
 
     /// Wait for the already installed pass-through profile (again).
@@ -1222,6 +1244,22 @@ fn gray_report(grays: &[(f64, Xyz)], targets: Targets) -> String {
         );
     }
     s
+}
+
+/// The white adjustment's starting point: the three channels and white.
+fn white_start_batch(wait: ProfileWait) -> Batch {
+    let full = |label: &str, rgb| (label.to_owned(), PatchColor::Untagged8(rgb));
+    Batch {
+        title: "Adjust white: measuring the starting point",
+        patches: vec![
+            full("red", [255, 0, 0]),
+            full("green", [0, 255, 0]),
+            full("blue", [0, 0, 255]),
+            full("white", [255; 3]),
+        ],
+        settle_first: PROFILE_SETTLE,
+        wait_for: Some(wait),
+    }
 }
 
 /// Measure what Windows does with the pass 1 profile: black, the three

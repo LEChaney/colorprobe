@@ -204,6 +204,10 @@ pub struct Flow {
     /// Without ACM: whether DXGI reported the default profile's primaries
     /// before the last profile change, so it can tell when the next applies.
     dxgi_tracked: bool,
+    /// Whether pass 1 was already re-applied once because it didn't take.
+    applied_retried: bool,
+    /// How to tell that Windows uses the pass 1 profile.
+    first_wait: Option<ProfileWait>,
     built_in: bool,
     /// SDR white in HDR mode (cd/m²): the patch window's scRGB 1.0.
     sdr_white: f64,
@@ -283,6 +287,8 @@ impl Flow {
             hdr,
             unmanaged: display.mode == ColorMode::Sdr,
             dxgi_tracked: false,
+            applied_retried: false,
+            first_wait: None,
             built_in: display.built_in,
             sdr_white,
             hdr_model: None,
@@ -369,20 +375,8 @@ impl Flow {
                 self.space = Some(space);
                 self.target = Some(target);
                 self.phase = Phase::Primaries;
-                let mut patches = vec![("black".to_owned(), PatchColor::Untagged8([0, 0, 0]))];
-                for (c, name) in ["red", "green", "blue"].iter().enumerate() {
-                    let mut rgb = [0u8; 3];
-                    rgb[c] = 255;
-                    patches.push(((*name).to_owned(), PatchColor::Untagged8(rgb)));
-                }
-                patches.push(("white".to_owned(), PatchColor::Untagged8([255; 3])));
-                patches.push((format!("gray {CHECK_GRAY}"), PatchColor::Untagged8([CHECK_GRAY; 3])));
-                Ok(Some(Batch {
-                    title: "Checking how Windows applies it",
-                    patches,
-                    settle_first: PROFILE_SETTLE,
-                    wait_for: Some(wait),
-                }))
+                self.first_wait = Some(wait.clone());
+                Ok(Some(applied_check_batch(wait)))
             }
             Phase::Primaries => {
                 let [black, r, g, b, white, gray] = readings else { return Err("expected 6 readings".into()) };
@@ -391,7 +385,19 @@ impl Flow {
                 let (Some(model), Some(space), Some(target)) = (&self.model, &self.space, &self.target) else {
                     return Err("calibration state lost".into());
                 };
-                check_profile_applied(model, space, self.targets.tone, Xyz::from_array(col(white)), Xyz::from_array(col(gray)))?;
+                if let Err(e) = check_profile_applied(model, space, self.targets.tone, Xyz::from_array(col(white)), Xyz::from_array(col(gray))) {
+                    if self.applied_retried {
+                        return Err(e);
+                    }
+                    // Windows sometimes applies the correction only after the
+                    // profile changes again: switch away and back, measure again.
+                    self.applied_retried = true;
+                    let _ = writeln!(self.report, "Windows wasn't applying pass 1 yet; asked it again.");
+                    let mut wait = self.first_wait.clone().ok_or(e)?;
+                    wait.nudged = false;
+                    wait.nudge();
+                    return Ok(Some(applied_check_batch(wait)));
+                }
                 let sum = Xyz::from_array(measured.apply([1.0; 3]));
                 let (target, note) = balanced_target(model, target, sum, Xyz::from_array(col(white)));
                 self.report.push_str(&note);
@@ -1216,6 +1222,25 @@ fn gray_report(grays: &[(f64, Xyz)], targets: Targets) -> String {
         );
     }
     s
+}
+
+/// Measure what Windows does with the pass 1 profile: black, the three
+/// channels, white and a mid gray.
+fn applied_check_batch(wait: ProfileWait) -> Batch {
+    let mut patches = vec![("black".to_owned(), PatchColor::Untagged8([0, 0, 0]))];
+    for (c, name) in ["red", "green", "blue"].iter().enumerate() {
+        let mut rgb = [0u8; 3];
+        rgb[c] = 255;
+        patches.push(((*name).to_owned(), PatchColor::Untagged8(rgb)));
+    }
+    patches.push(("white".to_owned(), PatchColor::Untagged8([255; 3])));
+    patches.push((format!("gray {CHECK_GRAY}"), PatchColor::Untagged8([CHECK_GRAY; 3])));
+    Batch {
+        title: "Checking how Windows applies it",
+        patches,
+        settle_first: PROFILE_SETTLE,
+        wait_for: Some(wait),
+    }
 }
 
 /// Windows may make a profile the default yet not apply its curves. If white

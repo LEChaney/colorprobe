@@ -399,6 +399,70 @@ pub fn restore_profiles(device_name: &str, setup: &ProfileSetup) -> Result<(), S
     Ok(())
 }
 
+/// `CLASS_MONITOR` ('mntr'), the device class of displays for the Wcs* calls.
+const CLASS_MONITOR: u32 = 0x6d6e_7472;
+
+/// The monitor's device path, which names it for the Wcs* calls.
+fn monitor_device_path(device_name: &str) -> Option<String> {
+    let path = path_named(device_name)?;
+    let target: DISPLAYCONFIG_TARGET_DEVICE_NAME =
+        unsafe { query(DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, path.targetInfo.adapterId, path.targetInfo.id) }?;
+    Some(wide_to_string(&target.monitorDevicePath))
+}
+
+/// The monitor's device ID as the Wcs* calls want it, like
+/// `MONITOR\SAM0526\{4d36e96e-e325-11ce-bfc1-08002be10318}\0005`.
+fn monitor_device_id(device_name: &str) -> Option<String> {
+    use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+    const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 1;
+    let interface = monitor_device_path(device_name)?;
+    let adapter = HSTRING::from(device_name);
+    let entry = |i: u32, flags: u32| {
+        let mut dd = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        // SAFETY: `dd` is a valid, sized DISPLAY_DEVICEW.
+        unsafe { EnumDisplayDevicesW(&adapter, i, &mut dd, flags) }.as_bool().then(|| wide_to_string(&dd.DeviceID))
+    };
+    (0..16)
+        .map_while(|i| entry(i, EDD_GET_DEVICE_INTERFACE_NAME).map(|id| (i, id)))
+        .find(|(_, id)| id.eq_ignore_ascii_case(&interface))
+        .and_then(|(i, _)| entry(i, 0))
+}
+
+/// Whether Windows reads this display's profiles from the user's own list
+/// ("Use my settings for this device") rather than the system-wide one.
+pub fn uses_per_user_profiles(device_name: &str) -> Option<bool> {
+    use windows::Win32::UI::ColorSystem::WcsGetUsePerUserProfiles;
+    let device = HSTRING::from(monitor_device_id(device_name)?);
+    let mut on = windows::core::BOOL(0);
+    // SAFETY: plain query with a valid out-pointer.
+    unsafe { WcsGetUsePerUserProfiles(&device, CLASS_MONITOR, &mut on) }.as_bool().then_some(on.as_bool())
+}
+
+/// Switch a display to the user's own profile list, as the Settings app does
+/// when a profile is added there, copying the system-wide associations over
+/// so nothing changes on screen. Returns whether it switched.
+pub fn use_per_user_profiles(device_name: &str) -> Result<bool, String> {
+    use windows::Win32::UI::ColorSystem::WcsSetUsePerUserProfiles;
+    let path = path_named(device_name).ok_or_else(|| format!("no active display named {device_name}"))?;
+    if scope_of(&path) == WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER {
+        return Ok(false);
+    }
+    let before = profile_setup(device_name).unwrap_or_default();
+    let hdr_before = hdr_default_profile(device_name);
+    let device = HSTRING::from(monitor_device_id(device_name).ok_or("the monitor has no device ID")?);
+    // SAFETY: plain call with a valid string.
+    if !unsafe { WcsSetUsePerUserProfiles(&device, CLASS_MONITOR, true) }.as_bool()
+        || scope_of(&path) != WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER
+    {
+        return Err(format!("Windows didn't switch {device_name} to per-user profiles"));
+    }
+    restore_profiles(device_name, &before)?;
+    if let Some(name) = hdr_before {
+        add_default_profile_for(device_name, &name, true)?;
+    }
+    Ok(true)
+}
+
 /// Run `f` with a device context for one display.
 fn with_display_dc<T>(device_name: &str, f: impl FnOnce(windows::Win32::Graphics::Gdi::HDC) -> T) -> Option<T> {
     use windows::Win32::Graphics::Gdi::{CreateDCW, DeleteDC};

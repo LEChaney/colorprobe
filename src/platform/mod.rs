@@ -142,7 +142,7 @@ pub fn set_auto_color_management(device_name: &str, enabled: bool) -> Result<(),
 
 /// The display profiles Windows has associated with one display, for SDR
 /// (including Auto Color Management).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProfileSetup {
     /// True if the display uses per-user associations, false for system-wide.
     pub per_user: bool,
@@ -467,6 +467,39 @@ pub fn add_default_profile_for(device_name: &str, name: &str, hdr: bool) -> Resu
     #[cfg(not(windows))]
     {
         let _ = (device_name, name, hdr);
+        Err("only supported on Windows".into())
+    }
+}
+
+/// Whether Windows reads this display's profiles from the user's own list.
+pub fn uses_per_user_profiles(device_name: &str) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        windows::uses_per_user_profiles(device_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_name;
+        None
+    }
+}
+
+/// Switch a display from the system-wide profile list to the user's own,
+/// keeping its profiles. Changes made in the system-wide list don't always
+/// take effect, while those in the user's list do (as in Windows Settings).
+/// Returns whether anything changed.
+pub fn use_per_user_profiles(device_name: &str) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let switched = windows::use_per_user_profiles(device_name)?;
+        if switched {
+            reload_active_profile(device_name)?;
+        }
+        Ok(switched)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_name;
         Err("only supported on Windows".into())
     }
 }

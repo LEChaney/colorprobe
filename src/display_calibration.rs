@@ -229,6 +229,9 @@ impl Flow {
                 }
             }
         }
+        // Windows doesn't always act on changes to the system-wide list, so
+        // work in the user's own list, as Windows Settings does.
+        platform::use_per_user_profiles(&display.device_name)?;
         let stamp = timestamp();
         let short = display.friendly_name.trim().replace(|c: char| !c.is_ascii_alphanumeric(), "");
         let short = if short.is_empty() { "display".to_owned() } else { short };

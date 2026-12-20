@@ -1295,11 +1295,29 @@ fn check_profile_applied(model: &NativeModel, space: &DeviceSpace, tone: Transfe
             .fold(0.0, f64::max)
     };
     let measured = [white, gray];
-    if apart(&calibrated, &bare) > VISIBLE && apart(&measured, &bare) < apart(&measured, &calibrated) {
-        return Err("Windows made the new profile the default but isn't applying its correction: white and gray \
-             still look like the uncorrected panel. Try again after restarting the PC. If it happens again, this \
-             display's graphics driver probably ignores these profiles"
-            .into());
+    // White's color tells the two apart most reliably: brightness also
+    // drifts as the panel warms up. Use it when the correction moves white
+    // visibly; otherwise compare white and gray as a whole.
+    const VISIBLE_UV: f64 = 0.002;
+    let uv_apart = |a: Xyz, b: Xyz| a.uv().zip(b.uv()).map(|(a, b)| a.distance(b));
+    let looks_bare = match (uv_apart(calibrated[0], bare[0]), uv_apart(white, bare[0]), uv_apart(white, calibrated[0])) {
+        (Some(shift), Some(to_bare), Some(to_calibrated)) if shift > VISIBLE_UV => to_bare < to_calibrated,
+        _ => apart(&calibrated, &bare) > VISIBLE && apart(&measured, &bare) < apart(&measured, &calibrated),
+    };
+    if looks_bare {
+        let show = |xyz: Xyz| xyz.xy().map_or_else(|| "?".into(), |p| format!("{:.4}, {:.4} at {:.1} cd/m²", p.x, p.y, xyz.y));
+        return Err(format!(
+            "Windows made the new profile the default but isn't applying its correction: white and gray \
+             still look like the uncorrected panel. White measured {}; uncorrected {}; corrected {}. Gray 128 \
+             measured {:.2} cd/m²; uncorrected {:.2}; corrected {:.2}. Try again after restarting the PC. If it \
+             happens again, this display's graphics driver probably ignores these profiles",
+            show(white),
+            show(bare[0]),
+            show(calibrated[0]),
+            gray.y,
+            bare[1].y,
+            calibrated[1].y
+        ));
     }
     Ok(())
 }

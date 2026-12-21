@@ -138,6 +138,9 @@ pub struct Ranking {
     pub votes: Vec<(Backlight, usize)>,
     /// Position in `candidates` of the one to use.
     pub recommended: Option<usize>,
+    /// The closest corrections disagree about white, so `recommended` is
+    /// only the closest of the files on this computer.
+    pub fallback: bool,
 }
 
 /// How many of the closest candidates vote on the backlight.
@@ -215,8 +218,12 @@ impl Ranking {
         candidates.dedup_by(|b, a| {
             matches!(b.origin, Origin::Database(_)) && (a.score.mean - b.score.mean).abs() < 1e-9
         });
-        let mut ranking = Ranking { votes: votes(&candidates), candidates, recommended: None };
+        let mut ranking = Ranking { votes: votes(&candidates), candidates, recommended: None, fallback: false };
         ranking.recommended = ranking.recommend();
+        if ranking.recommended.is_none() {
+            ranking.recommended = ranking.closest_file();
+            ranking.fallback = ranking.recommended.is_some();
+        }
         let white = ranking.recommended.and_then(|i| ranking.candidates[i].white);
         for c in &mut ranking.candidates {
             c.white_shift = white.zip(c.white).map(|(a, b)| a.distance(b));
@@ -243,6 +250,16 @@ impl Ranking {
         first(&|c| c.same_model)
             .or_else(|| first(&|c| c.is_family && c.backlight.is_some_and(|b| kinds.contains(&b))))
             .or_else(|| first(&|_| true))
+    }
+
+    /// The closest correction file on this computer, preferring one that
+    /// can make the display's red.
+    fn closest_file(&self) -> Option<usize> {
+        let file = |c: &Candidate| matches!(c.origin, Origin::File(_));
+        self.candidates
+            .iter()
+            .position(|c| file(c) && !c.red_out_of_reach)
+            .or_else(|| self.candidates.iter().position(file))
     }
 
     /// How much the closest usable corrections disagree about white: the
@@ -369,10 +386,19 @@ mod tests {
     }
 
     #[test]
-    fn no_suggestion_when_the_closest_disagree_about_white() {
-        let list = |step: f64| (0..10).map(|i| candidate("x", Backlight::Pfs, i as f64, 0.2 + step * i as f64)).collect();
-        assert!(Ranking::new(list(0.0002)).recommended.is_some());
-        assert_eq!(Ranking::new(list(0.002)).recommended, None);
+    fn falls_back_to_the_closest_file_when_the_closest_disagree_about_white() {
+        let list = |step: f64| {
+            let mut list: Vec<Candidate> =
+                (0..10).map(|i| candidate("online", Backlight::Pfs, i as f64, 0.2 + step * i as f64)).collect();
+            list.push(Candidate { origin: Origin::File(PathBuf::from("a.ccss")), ..candidate("file", Backlight::Pfs, 50.0, 0.3) });
+            Ranking::new(list)
+        };
+        let agree = list(0.0002);
+        assert!(!agree.fallback);
+        assert_eq!(agree.candidates[agree.recommended.unwrap()].name, "online");
+        let disagree = list(0.002);
+        assert!(disagree.fallback);
+        assert_eq!(disagree.candidates[disagree.recommended.unwrap()].name, "file");
     }
 
     #[test]

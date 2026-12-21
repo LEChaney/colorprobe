@@ -131,6 +131,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             return;
         }
         summary(&ranking, ui);
+        if ranking.fallback {
+            ui.label("The closest corrections disagree about this display's white, so this is just the closest correction file on this computer. If the display has modes that imitate sRGB or another space, measure it in its native or widest mode: imitated colors hide the backlight's own.");
+        }
         if let Some(i) = ranking.recommended {
             let best = &ranking.candidates[i];
             ui.horizontal_wrapped(|ui| {
@@ -139,9 +142,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     use_candidate(app, &best.origin);
                 }
             });
-            ui.small(reason(&ranking, best));
-        } else {
-            ui.label("No suggestion: the closest corrections disagree about this display's white. If the display has modes that imitate sRGB or another space, measure it in its native or widest mode: imitated colors hide the backlight's own.");
+            if !ranking.fallback {
+                ui.small(reason(&ranking, best));
+            }
         }
         ui.add_space(4.0);
         let chosen = table(app, &ranking, ui);

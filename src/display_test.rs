@@ -420,8 +420,12 @@ fn print_ccss_ranking(session: &Session, check: &DisplayCheck, runner_model: Opt
     let votes: Vec<String> = ranking.votes.iter().map(|(b, n)| format!("{n} {}", b.name())).collect();
     println!("  Backlight of the {} closest that can make this red: {}", ranking.voters(), votes.join(", "));
     match ranking.recommended {
+        Some(i) if ranking.fallback => println!(
+            "  Suggested: {} (the closest file on this computer: the closest corrections disagree about white, so measure in the display's native or widest mode)",
+            ranking.candidates[i].name
+        ),
         Some(i) => println!("  Suggested: {}", ranking.candidates[i].name),
-        None => println!("  No suggestion: the closest disagree about white. Measure in the display's native or widest mode."),
+        None => {}
     }
     if database.is_empty() {
         println!("  (Run `colorprobe get-corrections` to compare with thousands more.)");

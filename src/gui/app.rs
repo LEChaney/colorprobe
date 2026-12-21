@@ -431,8 +431,10 @@ impl App {
     fn abort_display_calibration(&mut self) {
         if let Some(mut flow) = self.display_cal.take() {
             flow.abort();
-            self.display_cal_report = Some(format!("{}
-Cancelled: the previous profile is the default again.", flow.report()));
+            let report = format!("{}
+Cancelled: the previous profile is the default again.", flow.report());
+            save_stopped_report(&flow, &self.calibration_label(), &report);
+            self.display_cal_report = Some(report);
         }
     }
 
@@ -479,7 +481,9 @@ Cancelled: the previous profile is the default again.", flow.report()));
             }
             Err(e) => {
                 flow.abort();
-                self.display_cal_report = Some(format!("{}\nFailed: {e}. The previous profile is the default again.", flow.report()));
+                let report = format!("{}\nFailed: {e}. The previous profile is the default again.", flow.report());
+                save_stopped_report(flow, &correction, &report);
+                self.display_cal_report = Some(report);
                 self.display_cal = None;
                 self.error = Some(format!("Calibration failed: {e}"));
             }
@@ -1129,6 +1133,14 @@ Cancelled: the previous profile is the default again.", flow.report()));
                 }
             }
         }
+    }
+}
+
+/// Keep the report of a calibration that didn't finish, to find out why
+/// later. Not being able to save it is no reason to bother the user.
+fn save_stopped_report(flow: &display_calibration::Flow, correction: &str, report: &str) {
+    if let Some(path) = flow.stopped_report_path() {
+        let _ = std::fs::write(path, format!("Spectral correction: {correction}\n{report}"));
     }
 }
 

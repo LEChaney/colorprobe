@@ -211,6 +211,9 @@ pub struct Flow {
     start_white: Option<Xyz>,
     /// How to tell that Windows uses the pass 1 profile.
     first_wait: Option<ProfileWait>,
+    /// How to repeat the final measurement, once, if Windows wasn't applying
+    /// the final profile.
+    final_check: Option<(ProfileWait, Vec<(String, PatchColor)>)>,
     built_in: bool,
     /// SDR white in HDR mode (cd/m²): the patch window's scRGB 1.0.
     sdr_white: f64,
@@ -290,6 +293,7 @@ impl Flow {
             applied_retried: false,
             start_white: None,
             first_wait: None,
+            final_check: None,
             built_in: display.built_in,
             sdr_white,
             hdr_model: None,
@@ -334,6 +338,9 @@ impl Flow {
         match self.phase {
             Phase::Baseline => {
                 self.baseline = Some(accuracy::evaluate(TestSpace::Srgb8, readings, None));
+                if let Some(white) = readings.first() {
+                    let _ = writeln!(self.report, "Before, through the previous profile: white {}  {:.1} cd/m²", fmt_xy(white.xy()), white.y);
+                }
                 self.begin_bare_panel().map(Some)
             }
             Phase::WhiteStart => {
@@ -436,12 +443,8 @@ impl Flow {
                 if self.unmanaged {
                     patches.extend(srgb_patches());
                 }
-                Ok(Some(Batch {
-                    title: "After: sRGB accuracy and gray ramp",
-                    patches,
-                    settle_first: PROFILE_SETTLE,
-                    wait_for: Some(wait),
-                }))
+                self.final_check = Some((wait.clone(), patches.clone()));
+                Ok(Some(after_batch(patches, wait)))
             }
             Phase::After => {
                 let n = accuracy::test_patches(TestSpace::Srgb8).len();
@@ -451,6 +454,16 @@ impl Flow {
                 let after = accuracy::evaluate(TestSpace::Srgb8, &readings[..n], None);
                 let grays: Vec<(f64, Xyz)> =
                     SDR_CODES.iter().zip(&readings[n..]).map(|(&l, &xyz)| (f64::from(l) / 255.0, xyz)).collect();
+                if let Err(e) = self.check_final_applied(&grays) {
+                    // Once: ask Windows again and measure the result again.
+                    if let Some((mut wait, patches)) = self.final_check.take() {
+                        let _ = writeln!(self.report, "Windows wasn't applying the final profile yet; asked it again.");
+                        wait.nudged = false;
+                        wait.nudge();
+                        return Ok(Some(after_batch(patches, wait)));
+                    }
+                    let _ = writeln!(self.report, "\nWARNING: the results below may not be the calibration's. {e}.");
+                }
                 let raw = if self.unmanaged {
                     let raw = readings.get(n + SDR_CODES.len()..2 * n + SDR_CODES.len()).ok_or("missing readings")?;
                     Some(accuracy::evaluate(TestSpace::Srgb8, raw, None))
@@ -464,6 +477,18 @@ impl Flow {
             }
             Phase::Done => Ok(None),
         }
+    }
+
+    /// Is Windows applying the final profile's curves? Judged like pass 1,
+    /// from the readings of white and a mid gray: both have the same curves.
+    fn check_final_applied(&self, grays: &[(f64, Xyz)]) -> Result<(), String> {
+        let (Some(model), Some(space)) = (&self.model, &self.space) else { return Ok(()) };
+        let at = |code: u8| {
+            let (_, xyz) = grays.iter().find(|(v, _)| (v - f64::from(code) / 255.0).abs() < 1e-6)?;
+            Some(Xyz::new(xyz.x - model.black.x, xyz.y - model.black.y, xyz.z - model.black.z))
+        };
+        let (Some(white), Some(gray)) = (at(255), at(CHECK_GRAY)) else { return Ok(()) };
+        check_profile_applied(model, space, self.targets.tone, white, gray)
     }
 
     /// Put the previous default profile back and remove what this run
@@ -508,6 +533,11 @@ impl Flow {
     /// The final profile's file, kept in `./calibrations`.
     pub fn final_profile_path(&self) -> Option<PathBuf> {
         save_path(&self.final_name).ok()
+    }
+
+    /// Where to save the report of a run that was cancelled or failed.
+    pub fn stopped_report_path(&self) -> Option<PathBuf> {
+        self.final_profile_path().map(|p| p.with_extension("stopped.txt"))
     }
 
     /// sRGB accuracy measured through the new profile, once the run is done.
@@ -661,12 +691,6 @@ impl Flow {
     /// Without ACM, `after` is what color-managed apps show and `raw` what
     /// the other apps show.
     fn finish(&mut self, after: &SpaceResult, raw: Option<&SpaceResult>, grays: &[(f64, Xyz)]) {
-        // Only the final profile stays.
-        for name in self.installed.iter().filter(|n| **n != self.final_name) {
-            let _ = platform::remove_profile_for(&self.device, name, self.hdr);
-            let _ = platform::uninstall_profile(name);
-        }
-        self.installed.retain(|n| *n == self.final_name);
         let _ = writeln!(self.report, "\n== Calibrated: {} ==", self.final_name);
         if let Some(b) = &self.baseline {
             self.report.push_str(&space_report(if raw.is_some() { "Before, in apps without color management" } else { "Before" }, b));
@@ -703,6 +727,15 @@ impl Flow {
         self.phase = Phase::Done;
     }
 
+    /// Remove everything this run installed except the final profile.
+    fn remove_temporary_profiles(&mut self) {
+        for name in self.installed.iter().filter(|n| **n != self.final_name) {
+            let _ = platform::remove_profile_for(&self.device, name, self.hdr);
+            let _ = platform::uninstall_profile(name);
+        }
+        self.installed.retain(|n| *n == self.final_name);
+    }
+
     /// Write `profile` to a file, install it, and make it the display's
     /// default. Returns what to wait for before measuring with it.
     fn install_as_default(&mut self, name: &str, profile: &DisplayProfile) -> Result<ProfileWait, String> {
@@ -720,6 +753,11 @@ impl Flow {
         platform::install_profile(&path)?;
         self.installed.push(name.to_owned());
         platform::add_default_profile_for(&self.device, name, self.hdr)?;
+        if name == self.final_name {
+            // Removing profiles can make Windows reload the display, so do it
+            // before measuring the result, not after.
+            self.remove_temporary_profiles();
+        }
         platform::reload_active_profile(&self.device)?;
         // As Windows reads it from the file, which can differ slightly from what we asked for.
         let red = IccProfile::parse(&bytes).map_err(|e| e.to_string())?.red.ok_or("the profile's red primary has no chromaticity")?;
@@ -986,11 +1024,6 @@ impl Flow {
     }
 
     fn finish_hdr(&mut self, after: &SpaceResult, grays: &[(f64, Xyz)], colors: &[Xyz]) {
-        for name in self.installed.iter().filter(|n| **n != self.final_name) {
-            let _ = platform::remove_profile_for(&self.device, name, true);
-            let _ = platform::uninstall_profile(name);
-        }
-        self.installed.retain(|n| *n == self.final_name);
         let scale = self.hdr_model.as_ref().map_or(1.0, |m| m.scale);
         let black = self.hdr_model.as_ref().map_or(Xyz::default(), |m| m.black);
         let _ = writeln!(self.report, "\n== Calibrated: {} ==", self.final_name);
@@ -1241,6 +1274,16 @@ fn gray_report(grays: &[(f64, Xyz)], targets: Targets) -> String {
         );
     }
     s
+}
+
+/// Measure the result: sRGB accuracy and the gray ramp.
+fn after_batch(patches: Vec<(String, PatchColor)>, wait: ProfileWait) -> Batch {
+    Batch {
+        title: "After: sRGB accuracy and gray ramp",
+        patches,
+        settle_first: PROFILE_SETTLE,
+        wait_for: Some(wait),
+    }
 }
 
 /// The white adjustment's starting point: the three channels and white.

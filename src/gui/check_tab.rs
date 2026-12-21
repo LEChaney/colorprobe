@@ -622,6 +622,14 @@ fn accuracy_section(app: &mut App, ui: &mut Ui) {
         let how = if app.last_accuracy_converted { ", patches converted with the display's profile" } else { "" };
         ui.small(format!("Measured with: {}{how}. Calibration: {}.", mode.label(), app.calibration_label()));
     }
+    if app.last_accuracy_mode == Some(crate::platform::ColorMode::Sdr) && !app.last_accuracy_converted {
+        ui.colored_label(
+            Color32::from_rgb(220, 140, 0),
+            "These are the colors of apps without color management. A calibration's own result is for color-managed \
+             apps, so it is usually better than this. To compare the two, tick \"Convert patches with the display's \
+             profile\" and run the test again.",
+        );
+    }
     overview_table(app, ui);
     ui.add_space(6.0);
 

@@ -206,6 +206,16 @@ impl GammaRamp {
         self.matches(&GammaRamp::linear())
     }
 
+    /// The same ramp with its first entries one step (of 65535) higher:
+    /// invisible, but not identical.
+    pub fn slightly_changed(&self) -> GammaRamp {
+        let mut ramp = self.clone();
+        for channel in &mut ramp.0 {
+            channel[0] = channel[0].saturating_add(1);
+        }
+        ramp
+    }
+
     /// Equal apart from rounding: the graphics card may keep only 8 bits per
     /// entry, and straight ramps end at 0xFFFF or 0xFF00 depending on who
     /// wrote them.
@@ -294,11 +304,17 @@ pub fn reload_active_profile(device_name: &str) -> Result<(), String> {
 /// they came from stops being active. Every function here that changes a
 /// display's profiles ends with this; callers that then switch the display's
 /// mode should call it again, because that can load curves too.
+///
+/// Some drivers ignore curves identical to the ones already loaded, so a
+/// slightly different ramp goes first. DisplayCAL's profile loader does the
+/// same on every driver.
 pub fn refresh_gamma_ramp(device_name: &str) -> Result<(), String> {
     const ATTEMPTS: usize = 5;
     const PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
     let wanted = expected_gamma_ramp(device_name);
     for _ in 0..ATTEMPTS {
+        // Only a trick to make the next call count: its own failure is harmless.
+        let _ = set_gamma_ramp(device_name, &wanted.slightly_changed());
         set_gamma_ramp(device_name, &wanted)?;
         // Windows may still be loading the old ones; look again in a moment.
         std::thread::sleep(PAUSE);
@@ -659,6 +675,13 @@ pub fn display_named(device_name: &str) -> Option<DisplayInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slightly_changed_ramp_differs_but_looks_the_same() {
+        let ramp = GammaRamp::linear();
+        assert_ne!(ramp.slightly_changed().0, ramp.0);
+        assert!(ramp.slightly_changed().matches(&ramp));
+    }
 
     #[test]
     fn gamma_ramp_from_curves() {

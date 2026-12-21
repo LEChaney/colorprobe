@@ -146,6 +146,8 @@ const VOTERS: usize = 50;
 const WHITE_VOTERS: usize = 20;
 /// A family file may differ this much from their white (Δu′v′): hard to see.
 const SAME_WHITE: f64 = 0.002;
+/// Above this typical disagreement about white, nothing is suggested.
+const WHITE_SPREAD: f64 = 0.002;
 /// Reds this much purer than a file's own are out of its reach. The margin
 /// covers differences between units of the same kind of display.
 const RED_MARGIN: f64 = 1.25;
@@ -222,24 +224,41 @@ impl Ranking {
         ranking
     }
 
-    /// The candidate to use. Prefers one made for this model, then the
-    /// lab-measured family file, then the closest. The first two must have the
-    /// likely backlight, and must agree about white with the closest ones.
+    /// The candidate to use. What matters in the end is how a correction
+    /// reads white, so the closest corrections that can make the display's
+    /// red decide what white is; whichever is used must agree with them.
+    /// Prefers one made for this model, then a lab-measured family file of a
+    /// kind among the closest, then the closest. No suggestion if the closest
+    /// disagree too much about white.
     fn recommend(&self) -> Option<usize> {
-        let backlight = self.clear_winner()?;
-        let fits = |c: &&Candidate| c.backlight == Some(backlight) && !c.red_out_of_reach && c.white.is_some();
-        let white = middle_white(self.candidates.iter().filter(fits).take(WHITE_VOTERS).filter_map(|c| c.white))?;
-        let agrees = |c: &Candidate| c.white.is_some_and(|w| w.distance(white) <= SAME_WHITE);
-        let first = |wanted: &dyn Fn(&Candidate) -> bool| self.candidates.iter().position(|c| fits(&c) && wanted(c));
-        first(&|c| c.same_model && agrees(c)).or_else(|| first(&|c| c.is_family && agrees(c))).or_else(|| first(&|_| true))
+        let usable = |c: &&Candidate| !c.red_out_of_reach && c.white.is_some();
+        let closest: Vec<&Candidate> = self.candidates.iter().filter(usable).take(WHITE_VOTERS).collect();
+        let white = middle_white(closest.iter().filter_map(|c| c.white))?;
+        if self.white_spread()? > WHITE_SPREAD {
+            return None;
+        }
+        let kinds: Vec<Backlight> = closest.iter().filter_map(|c| c.backlight).collect();
+        let agrees = |c: &Candidate| usable(&c) && c.white.is_some_and(|w| w.distance(white) <= SAME_WHITE);
+        let first = |wanted: &dyn Fn(&Candidate) -> bool| self.candidates.iter().position(|c| agrees(c) && wanted(c));
+        first(&|c| c.same_model)
+            .or_else(|| first(&|c| c.is_family && c.backlight.is_some_and(|b| kinds.contains(&b))))
+            .or_else(|| first(&|_| true))
     }
 
-    /// The backlight most of the closest candidates share, if one clearly
-    /// leads: twice the votes of the next, and at least three.
-    pub fn clear_winner(&self) -> Option<Backlight> {
-        let (first, n) = *self.votes.first()?;
-        let second = self.votes.get(1).map_or(0, |v| v.1);
-        (n >= 3 && n >= 2 * second).then_some(first)
+    /// How much the closest usable corrections disagree about white: the
+    /// median distance (Δu′v′) from their median white.
+    pub fn white_spread(&self) -> Option<f64> {
+        let whites: Vec<Uv> = self
+            .candidates
+            .iter()
+            .filter(|c| !c.red_out_of_reach)
+            .filter_map(|c| c.white)
+            .take(WHITE_VOTERS)
+            .collect();
+        let white = middle_white(whites.iter().copied())?;
+        let mut d: Vec<f64> = whites.iter().map(|w| w.distance(white)).collect();
+        d.sort_by(f64::total_cmp);
+        d.get(d.len() / 2).copied()
     }
 
     /// How many candidates voted.
@@ -330,12 +349,12 @@ mod tests {
         let list = |family_u: f64| {
             let mut list: Vec<Candidate> =
                 (0..20).map(|i| candidate(&format!("user {i}"), Backlight::Pfs, 5.0 + i as f64, 0.198)).collect();
-            list.push(candidate("closest", Backlight::WhiteLed, 1.0, 0.205));
+            list.push(candidate("closest", Backlight::WhiteLed, 1.0, 0.2045));
             list.push(Candidate { is_family: true, ..candidate("family", Backlight::Pfs, 40.0, family_u) });
             list
         };
         assert_eq!(recommended(list(0.199)), "family");
-        assert_eq!(recommended(list(0.206)), "user 0");
+        assert_eq!(recommended(list(0.203)), "user 0");
     }
 
     #[test]
@@ -344,17 +363,16 @@ mod tests {
             .map(|i| Candidate { red_out_of_reach: true, ..candidate("no", Backlight::Fluorescent, i as f64, 0.2) })
             .collect();
         list.push(candidate("yes", Backlight::Pfs, 60.0, 0.2));
-        list.extend((0..3).map(|i| candidate("also", Backlight::Pfs, 70.0 + i as f64, 0.2)));
         let r = Ranking::new(list);
-        assert_eq!(r.votes, [(Backlight::Pfs, 4)]);
+        assert_eq!(r.votes, [(Backlight::Pfs, 1)]);
         assert_eq!(r.candidates[r.recommended.unwrap()].name, "yes");
     }
 
     #[test]
-    fn no_suggestion_without_a_clear_winner() {
-        let kinds = [Backlight::Pfs, Backlight::WhiteLed, Backlight::Pfs, Backlight::WhiteLed, Backlight::Pfs];
-        let list = kinds.iter().enumerate().map(|(i, b)| candidate("x", *b, i as f64, 0.2)).collect();
-        assert_eq!(Ranking::new(list).recommended, None);
+    fn no_suggestion_when_the_closest_disagree_about_white() {
+        let list = |step: f64| (0..10).map(|i| candidate("x", Backlight::Pfs, i as f64, 0.2 + step * i as f64)).collect();
+        assert!(Ranking::new(list(0.0002)).recommended.is_some());
+        assert_eq!(Ranking::new(list(0.002)).recommended, None);
     }
 
     #[test]

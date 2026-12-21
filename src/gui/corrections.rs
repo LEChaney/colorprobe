@@ -141,7 +141,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
             ui.small(reason(&ranking, best));
         } else {
-            ui.label("No suggestion: the closest corrections don't agree on a kind of backlight. If the display has modes that imitate sRGB or another space, measure it in its native or widest mode: imitated colors hide the backlight's own.");
+            ui.label("No suggestion: the closest corrections disagree about this display's white. If the display has modes that imitate sRGB or another space, measure it in its native or widest mode: imitated colors hide the backlight's own.");
         }
         ui.add_space(4.0);
         let chosen = table(app, &ranking, ui);
@@ -186,26 +186,25 @@ fn summary(ranking: &Ranking, ui: &mut Ui) {
         return;
     }
     ui.label(format!(
-        "Backlight of the {} closest that can make this display's red, read from their spectra: {}.",
+        "Backlight of the {} closest that can make this display's red, read from their spectra: {}. A guide only: close matches can come from different kinds.",
         ranking.voters(),
         votes.join(", ")
     ));
 }
 
 fn reason(ranking: &Ranking, best: &Candidate) -> String {
-    let kind = best.backlight.map_or("this kind of display", |b| b.name());
     let why = if best.same_model {
-        "It was measured on a display of this model, and agrees about white with the closest ones."
+        "It was measured on a display of this model"
     } else if best.is_family {
-        "It's a lab-measured average of several displays of this kind, and it agrees about white with the closest user-measured files."
+        "It's a lab-measured average of several displays of one kind"
     } else {
-        "It's the closest of that kind."
+        "It's the closest"
     };
-    let closest = &ranking.candidates[0];
-    let shift = closest.white_shift.filter(|s| *s > 0.002).map_or(String::new(), |s| {
-        format!(" Using the closest file instead would move white by Δu′v′ {s:.4},.")
-    });
-    format!("Most of the closest corrections are {kind}. {why}{shift}")
+    let spread = ranking.white_spread().map_or(String::new(), |s| format!(" (they typically differ by Δu′v′ {s:.4})"));
+    format!(
+        "{why}, and it reads this display's white like the {} closest corrections do{spread}. Up to 0.002 is hard to see.",
+        ranking.candidates.len().min(20)
+    )
 }
 
 /// The ranking table. Returns the candidate whose "Use" was clicked.

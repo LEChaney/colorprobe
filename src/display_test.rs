@@ -421,7 +421,7 @@ fn print_ccss_ranking(session: &Session, check: &DisplayCheck, runner_model: Opt
     println!("  Backlight of the {} closest that can make this red: {}", ranking.voters(), votes.join(", "));
     match ranking.recommended {
         Some(i) => println!("  Suggested: {}", ranking.candidates[i].name),
-        None => println!("  No suggestion: the closest don't agree on a backlight. Measure in the display's native or widest mode."),
+        None => println!("  No suggestion: the closest disagree about white. Measure in the display's native or widest mode."),
     }
     if database.is_empty() {
         println!("  (Run `colorprobe get-corrections` to compare with thousands more.)");

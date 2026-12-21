@@ -130,6 +130,8 @@ pub struct App {
     /// The user confirmed the correction for Probe page readings. Reset when
     /// the instrument reconnects, since that goes back to the generic one.
     probe_correction_confirmed: bool,
+    /// A Probe page reading waits for the patch color to settle.
+    probe_queued: bool,
     worker: Worker,
     pub explain: reading::Context,
     pub reference_spaces: Vec<(RgbSpace, Color32)>,
@@ -297,6 +299,7 @@ impl App {
             tour,
             pending_run: None,
             probe_correction_confirmed: false,
+            probe_queued: false,
             screenshot_status: Default::default(),
             info: None,
         }
@@ -553,9 +556,8 @@ Cancelled: the previous profile is the default again.", flow.report());
     }
 
     fn start_run(&mut self, kind: RunKind, steps: Vec<(String, PatchColor)>, settle: Duration, mode: Option<ColorMode>) {
+        self.probe_queued = false;
         self.patch.open = true;
-        // Whatever the run asks for, never measure a new color before it is shown.
-        let settle = if self.patch.color == steps[0].1 { settle } else { settle.max(PATCH_SETTLE) };
         self.patch.color = steps[0].1;
         self.check = Some(CheckRun {
             kind,
@@ -693,6 +695,11 @@ Cancelled: the previous profile is the default again.", flow.report());
     /// Take one reading for the Probe page. The first one asks the user to
     /// confirm the spectral correction; later ones start right away.
     pub fn request_probe(&mut self) {
+        // Not before the color has been on screen for a moment: `tick` asks again.
+        self.probe_queued = self.probe_correction_confirmed && !self.patch.is_settled();
+        if self.probe_queued {
+            return;
+        }
         if self.probe_correction_confirmed {
             let requested = self.current_request();
             self.measure(Purpose::Probe { requested });
@@ -865,7 +872,7 @@ Cancelled: the previous profile is the default again.", flow.report());
         run.waiting = false;
         if run.step < run.steps.len() {
             self.patch.color = run.steps[run.step].1;
-            run.measure_after = Instant::now() + PATCH_SETTLE;
+            run.measure_after = Instant::now() + super::patch::PATCH_SETTLE;
             return;
         }
         if matches!(run.kind, RunKind::Calibrate) {
@@ -995,6 +1002,10 @@ Cancelled: the previous profile is the default again.", flow.report());
                     Some(t) => ctx.request_repaint_after(settle.saturating_sub(t.elapsed())),
                 }
             }
+        } else if self.check.is_some() && !self.patch.open {
+            // Whatever is on the screen now, it isn't our patches.
+            self.cancel_display_check();
+            self.error = Some("The patch window was closed, so the measurement stopped.".into());
         } else if let Some(run) = self.check.as_mut() {
             if let Some((wait, deadline)) = &mut run.wait_profile {
                 // Calibration: measure only once Windows uses the new profile.
@@ -1024,7 +1035,9 @@ Cancelled: the previous profile is the default again.", flow.report());
             let Some(run) = self.check.as_mut() else { return };
             if !run.waiting && self.pending.is_none() {
                 let now = Instant::now();
-                if now >= run.measure_after {
+                if now >= run.measure_after && !self.patch.is_settled() {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                } else if now >= run.measure_after {
                     run.waiting = true;
                     self.measure(Purpose::CheckStep);
                 } else {
@@ -1036,8 +1049,11 @@ Cancelled: the previous profile is the default again.", flow.report());
             if self.ambient.continuous && self.can_measure_ambient() {
                 self.measure(Purpose::Ambient);
             }
-        } else if self.continuous && self.pending.is_none() && self.is_ready() {
+        } else if (self.continuous || self.probe_queued) && self.pending.is_none() && self.is_ready() {
             self.request_probe();
+            if self.probe_queued {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
         }
     }
 
@@ -1139,9 +1155,6 @@ Cancelled: the previous profile is the default again.", flow.report());
     }
 }
 
-/// Time for the screen to settle after a color change.
-const PATCH_SETTLE: Duration = Duration::from_millis(800);
-
 /// Keep the report of a calibration that didn't finish, to find out why
 /// later. Not being able to save it is no reason to bother the user.
 fn save_stopped_report(flow: &display_calibration::Flow, correction: &str, report: &str) {
@@ -1164,6 +1177,8 @@ impl eframe::App for App {
         self.tick(&ctx);
         let runs_converted = self.check.as_ref().is_none_or(|run| matches!(run.kind, RunKind::Accuracy(_)));
         self.patch.convert = self.convert_with_profile && runs_converted;
+        // Don't change the color under a display reading in progress.
+        self.patch.hold = matches!(self.pending, Some((_, Purpose::Probe { .. } | Purpose::CheckStep)));
         self.patch.update(&ctx);
         if self.displays_checked.elapsed() > Duration::from_secs(3) {
             self.displays = platform::displays();

@@ -26,6 +26,8 @@ use super::patch_protocol::{Command, Report, SwapColor};
 
 /// How often to re-read the display's color mode (the user may toggle HDR).
 const DISPLAY_REFRESH: Duration = Duration::from_secs(2);
+/// Time for the screen to settle after a color change, before measuring it.
+pub const PATCH_SETTLE: Duration = Duration::from_millis(800);
 
 /// Handy 8-bit presets: label and value.
 pub const PRESETS_8BIT: &[(&str, [u8; 3])] = &[
@@ -158,6 +160,11 @@ pub struct Patch {
     process: Option<PatchProcess>,
     /// Last values sent, to avoid resending every frame.
     sent: Option<(SwapColor, String)>,
+    /// When the color on screen last changed (or the window moved to
+    /// another display).
+    changed_at: Option<Instant>,
+    /// A reading is in progress: keep the color as it is until it is done.
+    pub hold: bool,
     /// GDI name of the monitor the window is on.
     monitor: Option<String>,
     /// How Windows treats that monitor.
@@ -182,6 +189,14 @@ impl Patch {
             Some(shaper) => SwapColor::Srgb8(shaper.convert(self.color)),
             None => swap_color_for(self.color, self.display.as_ref()),
         }
+    }
+
+    /// Has the requested color been on screen long enough to measure? Always
+    /// true with the window closed: then another app shows the color.
+    pub fn is_settled(&self) -> bool {
+        !self.open
+            || (self.sent.as_ref().is_some_and(|(shown, _)| *shown == self.swap_color())
+                && self.changed_at.is_some_and(|t| t.elapsed() >= PATCH_SETTLE))
     }
 
     /// Is the patch on a display whose colors Windows leaves alone?
@@ -269,6 +284,7 @@ impl Patch {
                 Report::Ready { scrgb_supported, .. } => self.scrgb_supported = Some(scrgb_supported),
                 Report::Monitor(name) => {
                     self.monitor = Some(name);
+                    self.changed_at = Some(Instant::now());
                     self.display_checked = None;
                 }
                 Report::Fullscreen(on) => self.fullscreen = on,
@@ -304,13 +320,40 @@ impl Patch {
     fn send_changes(&mut self) {
         let how = if self.is_converting() { ", converted with the display's profile" } else { "" };
         let wanted = (self.swap_color(), format!("colorprobe patch — {}{how}", self.color.label()));
-        if self.sent.as_ref() == Some(&wanted) {
+        if self.hold || self.sent.as_ref() == Some(&wanted) {
             return;
         }
+        let new_color = self.sent.as_ref().is_none_or(|(shown, _)| *shown != wanted.0);
         let Some(p) = &mut self.process else { return };
         let ok = p.send(&Command::Title(wanted.1.clone())) && p.send(&Command::Color(wanted.0));
         if ok {
+            if new_color {
+                self.changed_at = Some(Instant::now());
+            }
             self.sent = Some(wanted);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_color_is_not_settled_until_shown_for_a_while() {
+        let color = PatchColor::Untagged8([10, 20, 30]);
+        let shown = |color, ago| Patch {
+            open: true,
+            color: PatchColor::Untagged8([10, 20, 30]),
+            sent: Some((swap_color_for(color, None), String::new())),
+            changed_at: Instant::now().checked_sub(ago),
+            ..Patch::default()
+        };
+        assert!(shown(color, PATCH_SETTLE).is_settled());
+        assert!(!shown(color, PATCH_SETTLE / 2).is_settled());
+        // The window still shows the previous color.
+        assert!(!shown(PatchColor::Untagged8([255; 3]), PATCH_SETTLE * 2).is_settled());
+        // No patch window: another app shows the color.
+        assert!(Patch::default().is_settled());
     }
 }

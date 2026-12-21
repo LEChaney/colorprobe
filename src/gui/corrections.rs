@@ -21,6 +21,8 @@ pub struct Corrections {
     /// The downloaded database, once read.
     database: Vec<Entry>,
     database_read: bool,
+    /// Rank only the files on this computer.
+    local_only: bool,
     download: Option<Receiver<Result<usize, String>>>,
     status: Option<String>,
     rows: usize,
@@ -38,7 +40,8 @@ impl Corrections {
                 }
             }
         }
-        self.ranking = matcher.rank(app_files, &self.database);
+        let database: &[Entry] = if self.local_only { &[] } else { &self.database };
+        self.ranking = matcher.rank(app_files, database);
         self.measured = Some((matcher.display, matcher.model.to_owned()));
         self.rows = PAGE;
     }
@@ -174,6 +177,14 @@ fn download_row(app: &mut App, ui: &mut Ui) {
         }
         if busy {
             ui.spinner();
+        }
+        if !app.corrections.database.is_empty()
+            && ui
+                .checkbox(&mut app.corrections.local_only, "Only files on this computer")
+                .on_hover_text("Leave out the online corrections.")
+                .changed()
+        {
+            rerank(app);
         }
         if let Some(s) = &app.corrections.status {
             ui.small(s);

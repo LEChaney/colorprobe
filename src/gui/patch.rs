@@ -142,6 +142,16 @@ pub struct AppProfile {
 }
 
 impl AppProfile {
+    /// The display's default profile, by name.
+    fn name_for(device_name: &str) -> Option<String> {
+        platform::profile_setup(device_name).and_then(|s| s.default_profile)
+    }
+
+    /// The display's default profile, loaded.
+    pub fn default_for(device_name: &str) -> Option<AppProfile> {
+        AppProfile::name_for(device_name).map(AppProfile::load)
+    }
+
     fn load(name: String) -> AppProfile {
         let loaded = IccProfile::load(&platform::color_directory().join(&name)).map_err(|e| e.to_string());
         let has_table = loaded.as_ref().is_ok_and(|p| p.tags.iter().any(|t| t.starts_with("A2B") || t.starts_with("B2A")));
@@ -311,7 +321,7 @@ impl Patch {
     /// Load the display's default profile if it isn't the one already loaded.
     fn refresh_profile(&mut self) {
         let device = self.display.as_ref().filter(|d| d.mode == ColorMode::Sdr).map(|d| &d.device_name);
-        let name = device.and_then(|d| platform::profile_setup(d)).and_then(|s| s.default_profile);
+        let name = device.and_then(|d| AppProfile::name_for(d));
         if name.as_ref() != self.profile.as_ref().map(|p| &p.name) {
             self.profile = name.map(AppProfile::load);
         }

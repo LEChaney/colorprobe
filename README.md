@@ -150,7 +150,7 @@ colorprobe web-probe [--suites sdr,gamut,hdr,images] [--area 0.1] [--port 8723]
 colorprobe calibrate [--white d65|native] [--tone srgb|2.2] [--adjust-white [--brightness 120]]
                                 measure the display and install an MHC2 calibration profile, SDR (ACM on or off) or HDR (experimental;
                                 also in the app: Display check → Calibrate)
-colorprobe test-display [--ccss FILE] [--spaces srgb,p3,adobe,rec2020|all|none] [--no-native] [--profile-ab]
+colorprobe test-display [--ccss FILE] [--spaces srgb,p3,adobe,rec2020|all|none] [--no-native] [--profile-ab] [--display DISPLAY2] [--convert]
                                 native gamut + color space accuracy, patch window fullscreen
 ```
 

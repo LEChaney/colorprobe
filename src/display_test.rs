@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 
+use colorprobe::color::matrix_shaper::MatrixShaper;
 use colorprobe::color::patch_color::PatchColor;
 use colorprobe::color::{ccss, ccss_match};
 use colorprobe::color::gamut::Triangle;
@@ -17,9 +18,9 @@ use colorprobe::explain::accuracy::{self, SpaceResult, TestSpace};
 use colorprobe::explain::color_source::{self, DisplaySources};
 use colorprobe::explain::display_check::{self, DisplayCheck, NATIVE_STEPS};
 use colorprobe::explain::reading::{Context, Insight};
-use colorprobe::gui::patch::{PatchProcess, swap_color_for};
+use colorprobe::gui::patch::{AppProfile, PatchProcess, swap_color_for};
 use colorprobe::gui::patch_protocol::{Command, Report};
-use colorprobe::platform::{self, DisplayInfo};
+use colorprobe::platform::{self, ColorMode, DisplayInfo};
 use colorprobe::session::{Session, UnlockPolicy};
 
 /// Time for the display (and Windows) to settle after a color change.
@@ -30,6 +31,8 @@ pub(crate) struct Runner {
     pub(crate) window: PatchProcess,
     pub(crate) display: Option<DisplayInfo>,
     settings: MeasureSettings,
+    /// Convert colors with this first, as color-managed apps do.
+    shaper: Option<MatrixShaper>,
 }
 
 impl Runner {
@@ -41,6 +44,7 @@ impl Runner {
 
     /// The same without printing the reading.
     pub(crate) fn show_and_measure_quietly(&mut self, color: PatchColor) -> Result<Xyz> {
+        let color = self.shaper.as_ref().map_or(color, |s| PatchColor::Untagged8(s.convert(color)));
         let swap = swap_color_for(color, self.display.as_ref());
         if !self.window.send(&Command::Color(swap)) {
             bail!("the patch window closed");
@@ -86,6 +90,7 @@ impl Runner {
             window,
             display,
             settings: MeasureSettings::default(),
+            shaper: None,
         })
     }
 }
@@ -96,8 +101,39 @@ pub(crate) fn print_insights(insights: &[Insight]) {
     }
 }
 
-pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: bool, test_profile: Option<&str>) -> Result<()> {
+/// Where to run the tests, and how to send the colors.
+pub struct Options<'a> {
+    /// Open the patch window on this display (its full device name).
+    pub display: Option<&'a str>,
+    /// Also measure each space converted with the display's profile, as
+    /// color-managed apps do where Windows doesn't manage colors.
+    pub convert: bool,
+}
+
+/// The default profile's conversion for a display Windows doesn't manage.
+fn profile_shaper(display: Option<&DisplayInfo>) -> Result<MatrixShaper> {
+    let display = display.context("could not tell which display the patch window is on")?;
+    if display.mode != ColorMode::Sdr {
+        bail!("Windows already converts colors on {}, so there is nothing to convert", display.short_name());
+    }
+    let profile = AppProfile::default_for(&display.device_name).context("the display has no default profile")?;
+    println!("Converting with {}\n", profile.name);
+    profile.shaper.map_err(anyhow::Error::msg)
+}
+
+pub fn run(options: &Options, ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: bool, test_profile: Option<&str>) -> Result<()> {
+    if let Some(d) = options.display {
+        // SAFETY: set before any other thread of ours reads the environment;
+        // the patch window process inherits it.
+        unsafe { std::env::set_var(colorprobe::gui::patch_window::DISPLAY_ENV, d) };
+    }
     let mut runner = Runner::open(ccss)?;
+    if let (Some(wanted), Some(opened)) = (options.display, &runner.display)
+        && !opened.device_name.eq_ignore_ascii_case(wanted)
+    {
+        bail!("the patch window opened on {} instead of {wanted}", opened.short_name());
+    }
+    let shaper = options.convert.then(|| profile_shaper(runner.display.as_ref())).transpose()?;
     let mode = runner.display.as_ref().map(|d| d.mode);
     let ctx = Context::new();
 
@@ -128,6 +164,14 @@ pub fn run(ccss: Option<&Path>, native: bool, spaces: &[TestSpace], profile_ab: 
         if space == TestSpace::Srgb8 {
             srgb_result = Some(r);
         }
+    }
+    if shaper.is_some() {
+        println!("The same, converted with the display's profile as color-managed apps do:\n");
+        runner.shaper = shaper;
+        for &space in spaces {
+            print_space(&measure_space(&mut runner, space, tri.as_ref())?);
+        }
+        runner.shaper = None;
     }
 
     // Where does Windows get this display's colors from?

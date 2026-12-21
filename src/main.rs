@@ -79,6 +79,14 @@ enum Command {
         /// the display's default (e.g. a deliberately wrong one), then undo.
         #[arg(long)]
         test_profile: Option<String>,
+        /// The display to test (e.g. DISPLAY2, as `displays` lists it).
+        #[arg(long)]
+        display: Option<String>,
+        /// Also measure each space converted with the display's profile, as
+        /// color-managed apps do. Only for displays without Auto Color
+        /// Management or HDR.
+        #[arg(long)]
+        convert: bool,
     },
     /// Clear calibration curves (vcgt) an older profile left in the graphics
     /// card: loads the active profile's own curves, or straight lines if it
@@ -261,7 +269,13 @@ fn main() -> Result<()> {
             spaces,
             profile_ab,
             test_profile,
-        } => display_test::run(ccss.as_deref(), !no_native, &spaces, profile_ab, test_profile.as_deref()),
+            display,
+            convert,
+        } => {
+            let display = display.as_deref().map(full_device_name);
+            let options = display_test::Options { display: display.as_deref(), convert };
+            display_test::run(&options, ccss.as_deref(), !no_native, &spaces, profile_ab, test_profile.as_deref())
+        }
     }
 }
 

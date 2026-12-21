@@ -87,7 +87,7 @@ fn calibrate_section(app: &mut App, ui: &mut Ui) {
             );
         }
         ui.small(
-            "Changes this display's default color profile: it installs a temporary pass-through profile, a first calibration, then the final one, making Windows reload the display after each (the screen goes dark briefly). Your current default stays in the list (Settings → Display → Color profile) and is put back if the run fails or you cancel. Quit vendor tools such as XPPen ColorMaster first: they can re-apply their own profile. About 110 patches, 3 minutes.",
+            "Changes this display's default color profile: it installs a temporary pass-through profile, a first calibration, then the final one, making Windows reload the display after each (the screen goes dark briefly). Your current default stays in the list (Settings → Display → Color profile) and is put back if the run fails or you cancel. Quit vendor tools such as XPPen ColorMaster first: they can re-apply their own profile. About 140 patches, 8 minutes.",
         );
     }
     let running = app.display_cal.is_some();

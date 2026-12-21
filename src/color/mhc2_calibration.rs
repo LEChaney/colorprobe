@@ -323,11 +323,78 @@ pub fn balance_target(model: &NativeModel, target: &Mat3, sum: Xyz, white: Xyz) 
     Some((model.matrix() * Mat3::diagonal(gains) * to_channels * *target, gains))
 }
 
+/// How much more or less light each channel should give in grays than its own
+/// ramp says, by signal level.
+///
+/// The tables are built from red, green and blue measured one at a time, and
+/// so assume a gray is the sum of the three. On many LCDs it isn't quite: a
+/// channel gives a little more or less light when the others are lit, which
+/// tints the grays between black and white. Measuring grays through the first
+/// tables shows by how much. White itself is not corrected here, but by
+/// [`balance_target`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrayCorrection {
+    codes: Vec<f64>,
+    factors: [Vec<f64>; 3],
+    slopes: [Vec<f64>; 3],
+}
+
+impl GrayCorrection {
+    /// Largest correction of a channel's light, up or down.
+    const LIMIT: f64 = 0.25;
+    /// Grays this dim (cd/m² above black) are corrected only half: readings
+    /// get noisy there.
+    const DIM: f64 = 0.05;
+
+    /// Leaves everything as it is.
+    pub fn none() -> GrayCorrection {
+        GrayCorrection { codes: vec![0.0, 1.0], factors: [(); 3].map(|()| vec![1.0; 2]), slopes: [(); 3].map(|()| vec![0.0; 2]) }
+    }
+
+    /// From grays measured through tables without a correction. They should
+    /// have the color of `white` (measured the same way) and follow `tone`.
+    /// `None` if the readings make no sense.
+    pub fn from_grays(model: &NativeModel, tone: TransferFunction, white: Xyz, grays: &[Reading]) -> Option<GrayCorrection> {
+        let to_channels = model.matrix().inverse()?;
+        let shares = |xyz: Xyz| to_channels.apply(sub(xyz, model.black).to_array());
+        let full = shares(white);
+        let mut points: Vec<(f64, [f64; 3])> = Vec::new();
+        for gray in grays.iter().filter(|g| g.code > 0.0 && g.code < 1.0) {
+            let got = shares(gray.xyz);
+            let trust = (gray.xyz.y - model.black.y).max(0.0);
+            let trust = trust / (trust + Self::DIM);
+            let factors = std::array::from_fn(|c| {
+                let ratio = full[c] * tone.decode(gray.code) / got[c];
+                // Too dark to tell the channel from black.
+                let ratio = if got[c] > 0.0 && ratio.is_finite() { ratio } else { 1.0 };
+                1.0 + (ratio - 1.0).clamp(-Self::LIMIT, Self::LIMIT) * trust
+            });
+            points.push((gray.code, factors));
+        }
+        if points.is_empty() || full.iter().any(|f| !f.is_finite() || *f <= 0.0) {
+            return None;
+        }
+        points.extend([(0.0, [1.0; 3]), (1.0, [1.0; 3])]);
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        points.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
+        let codes: Vec<f64> = points.iter().map(|p| p.0).collect();
+        let factors: [Vec<f64>; 3] = std::array::from_fn(|c| points.iter().map(|p| p.1[c]).collect());
+        let slopes = std::array::from_fn(|c| pchip_slopes(&codes, &factors[c]));
+        Some(GrayCorrection { codes, factors, slopes })
+    }
+
+    /// What to multiply a channel's light by at encoded signal `code`.
+    pub fn factor(&self, channel: usize, code: f64) -> f64 {
+        pchip(&self.codes, &self.factors[channel], &self.slopes[channel], code.clamp(0.0, 1.0))
+    }
+}
+
 /// The MHC2 lookup tables: for each encoded signal v, the panel signal
 /// that gives the light the target tone curve promises for v, with each
-/// channel dimmed to its share (`gains`).
-pub fn lookup_tables(model: &NativeModel, tone: TransferFunction, gains: [f64; 3], size: usize) -> [Vec<f64>; 3] {
+/// channel dimmed to its share (`gains`) and adjusted for grays.
+pub fn lookup_tables(model: &NativeModel, tone: TransferFunction, gains: [f64; 3], gray: &GrayCorrection, size: usize) -> [Vec<f64>; 3] {
     std::array::from_fn(|c| {
+        let mut highest = 0.0f64;
         (0..size)
             .map(|i| {
                 let v = i as f64 / (size - 1) as f64;
@@ -335,7 +402,10 @@ pub fn lookup_tables(model: &NativeModel, tone: TransferFunction, gains: [f64; 3
                 // For an sRGB tone the panel should show d itself; for a
                 // gamma 2.2 tone it should show v^2.2 (which is what an app's
                 // sRGB-encoded gray value v looks like on a 2.2 display).
-                model.curves[c].signal_for(gains[c] * tone.decode(v))
+                let signal = model.curves[c].signal_for(gains[c] * tone.decode(v) * gray.factor(c, v));
+                // A table that went down again would reverse a gradient.
+                highest = highest.max(signal);
+                highest
             })
             .collect()
     })
@@ -353,7 +423,13 @@ pub(crate) fn mhc2_matrix(m: &Mat3) -> [[f64; 4]; 3] {
 }
 
 /// The calibrated profile.
-pub fn calibrated_profile(model: &NativeModel, targets: Targets, space: &DeviceSpace, description: String) -> DisplayProfile {
+pub fn calibrated_profile(
+    model: &NativeModel,
+    targets: Targets,
+    space: &DeviceSpace,
+    gray: &GrayCorrection,
+    description: String,
+) -> DisplayProfile {
     let peak = model.matrix().apply(space.gains)[1];
     DisplayProfile {
         description,
@@ -371,7 +447,7 @@ pub fn calibrated_profile(model: &NativeModel, targets: Targets, space: &DeviceS
             max_nits: peak,
             matrix: mhc2_matrix(&Mat3::IDENTITY),
             lut_size: LUT_SIZE as u32,
-            luts: lookup_tables(model, targets.tone, space.gains, LUT_SIZE),
+            luts: lookup_tables(model, targets.tone, space.gains, gray, LUT_SIZE),
         },
         note: Some(format!(
             "{{'Generator':'colorprobe','White':'{}','Tone':'{}'}}",
@@ -473,7 +549,7 @@ mod tests {
     fn tables_make_the_panel_follow_srgb() {
         let panel = fake_panel();
         let model = native(&panel);
-        let luts = lookup_tables(&model, TransferFunction::Srgb, [1.0; 3], LUT_SIZE);
+        let luts = lookup_tables(&model, TransferFunction::Srgb, [1.0; 3], &GrayCorrection::none(), LUT_SIZE);
         for v in [0.1, 0.3, 0.5, 0.8] {
             let i = (v * (LUT_SIZE - 1) as f64).round() as usize;
             let v = i as f64 / (LUT_SIZE - 1) as f64;
@@ -521,7 +597,7 @@ mod tests {
         for white in [WhiteTarget::D65, WhiteTarget::Native] {
             for tone in [TransferFunction::Srgb, TransferFunction::Gamma(2.2)] {
                 let space = DeviceSpace::new(&model, white).unwrap();
-                let profile = calibrated_profile(&model, Targets { white, tone }, &space, "test".into());
+                let profile = calibrated_profile(&model, Targets { white, tone }, &space, &GrayCorrection::none(), "test".into());
                 let bytes = profile.to_bytes();
                 assert!(profile.mhc2.matrix == mhc2_matrix(&Mat3::IDENTITY));
 
@@ -562,7 +638,7 @@ mod tests {
         let srgb = RgbSpace::srgb();
         let targets = Targets { white: WhiteTarget::D65, tone: TransferFunction::Srgb };
         let space = DeviceSpace::new(&model, targets.white).unwrap();
-        let profile = calibrated_profile(&model, targets, &space, "test".into());
+        let profile = calibrated_profile(&model, targets, &space, &GrayCorrection::none(), "test".into());
         for color in COLORS {
             let linear = color.map(|v| srgb.transfer.decode(v));
             let device = space.declared.inverse().unwrap().apply(srgb.rgb_to_xyz().apply(linear));
@@ -624,12 +700,73 @@ mod tests {
         assert!(refined.gains.iter().all(|&g| g <= 1.0 + 1e-9));
     }
 
+    /// Grays through the tables on a panel where channels influence each
+    /// other between black and white, as measured on a real TN panel.
+    #[test]
+    fn gray_correction_removes_the_tint_of_a_panel_that_does_not_add_up() {
+        let panel = fake_panel();
+        let model = native(&panel);
+        let targets = Targets { white: WhiteTarget::D65, tone: TransferFunction::Gamma(2.2) };
+        let space = DeviceSpace::new(&model, targets.white).unwrap();
+        // `noise` is a relative error of the reading, alternating by level.
+        let gray = |profile: &DisplayProfile, code: f64, noise: f64| {
+            let lut = |c: usize| {
+                let at = code * (LUT_SIZE - 1) as f64;
+                let i = (at as usize).min(LUT_SIZE - 2);
+                let l: &Vec<f64> = &profile.mhc2.luts[c];
+                l[i] + (l[i + 1] - l[i]) * (at - i as f64)
+            };
+            let light: [f64; 3] = std::array::from_fn(|c| lut(c).powf(2.4));
+            let mid = code * (1.0 - code) * 4.0;
+            let odd = [1.0 + 0.02 * mid, 1.0 - 0.05 * mid, 1.0 + 0.04 * mid];
+            let v = panel.0.apply(std::array::from_fn(|c| light[c] * odd[c] * (1.0 + noise)));
+            Xyz::from_array([v[0] + model.black.x, v[1] + model.black.y, v[2] + model.black.z])
+        };
+        let first = calibrated_profile(&model, targets, &space, &GrayCorrection::none(), "test".into());
+        let grays: Vec<Reading> = (1..16)
+            .map(|i| f64::from(i) / 16.0)
+            .enumerate()
+            .map(|(i, code)| Reading { code, xyz: gray(&first, code, if i % 2 == 0 { 0.001 } else { -0.001 }) })
+            .collect();
+        let correction = GrayCorrection::from_grays(&model, targets.tone, gray(&first, 1.0, 0.0), &grays).unwrap();
+        let second = calibrated_profile(&model, targets, &space, &correction, "test".into());
+
+        let white = gray(&second, 1.0, 0.0);
+        let error = |profile: &DisplayProfile, code: f64| {
+            let light = sub(gray(profile, code, 0.0), model.black);
+            let level = light.y / (sub(white, model.black).y * code.powf(2.2)) - 1.0;
+            (light.uv().unwrap().distance(D65.to_uv()), level.abs())
+        };
+        assert!(error(&first, 0.5).0 > 0.004);
+        // Also between the measured levels.
+        for code in [0.2, 0.34, 0.5, 0.66, 0.8, 0.97] {
+            let (tint, level) = error(&second, code);
+            assert!(tint < 0.0008 && level < 0.01, "at {code}: tint {tint}, level {level}");
+        }
+        assert!((error(&second, 1.0).0 - error(&first, 1.0).0).abs() < 1e-9, "white must not move");
+        for lut in &second.mhc2.luts {
+            assert!(lut.windows(2).all(|w| w[1] >= w[0]));
+        }
+    }
+
+    #[test]
+    fn gray_correction_ignores_what_it_cannot_measure() {
+        let model = native(&fake_panel());
+        let white = Xyz::from_array(model.matrix().apply([1.0; 3]));
+        // Exactly black, and slightly below it: no usable color.
+        let dark = [0.02, 0.05].map(|code| Reading { code, xyz: model.black.scaled(1.0 - code) });
+        let c = GrayCorrection::from_grays(&model, TransferFunction::Srgb, white, &dark).unwrap();
+        assert!((0..3).all(|ch| (0..=20).all(|i| (c.factor(ch, f64::from(i) / 20.0) - 1.0).abs() < 1e-9)));
+        assert!(GrayCorrection::from_grays(&model, TransferFunction::Srgb, white, &[]).is_none());
+        assert!(GrayCorrection::from_grays(&model, TransferFunction::Srgb, model.black, &dark).is_none());
+    }
+
     #[test]
     fn the_calibrated_profile_reads_back() {
         let model = native(&fake_panel());
         let targets = Targets { white: WhiteTarget::D65, tone: TransferFunction::Srgb };
         let space = DeviceSpace::new(&model, targets.white).unwrap();
-        let bytes = calibrated_profile(&model, targets, &space, "test".into()).to_bytes();
+        let bytes = calibrated_profile(&model, targets, &space, &GrayCorrection::none(), "test".into()).to_bytes();
         let back = crate::color::icc::IccProfile::parse(&bytes).unwrap();
         let p3 = RgbSpace::display_p3();
         assert!((back.red.unwrap().x - p3.red.x).abs() < 0.002);

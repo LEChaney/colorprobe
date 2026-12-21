@@ -9,7 +9,8 @@
 //!
 //! 1. a temporary pass-through profile, to measure the bare panel;
 //! 2. a first calibrated profile, to see what Windows actually does with it;
-//! 3. the refined calibrated profile, which stays as the default.
+//! 3. the refined calibrated profile, which stays as the default. In SDR it
+//!    also corrects the grays measured through the first one.
 //!
 //! Optionally, between 1 and 2, the user first adjusts white with the
 //! monitor's own RGB sliders while the same batch of one white patch repeats
@@ -30,7 +31,7 @@ use std::time::Duration;
 use crate::color::icc::IccProfile;
 use crate::color::icc_write::DisplayProfile;
 use crate::color::matrix::Mat3;
-use crate::color::mhc2_calibration::{self as cal, DeviceSpace, NativeMeasurements, NativeModel, Reading, Targets, WhiteTarget};
+use crate::color::mhc2_calibration::{self as cal, DeviceSpace, GrayCorrection, NativeMeasurements, NativeModel, Reading, Targets, WhiteTarget};
 use crate::color::mhc2_hdr::{self as hdr, HdrMeasurements, HdrModel};
 use crate::color::patch_color::PatchColor;
 use crate::color::rgb_space::TransferFunction;
@@ -47,6 +48,8 @@ use crate::platform::{self, ColorMode, DisplayInfo};
 const LEVELS: [u8; 19] = [8, 16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 255];
 /// The gray that shows whether Windows applies a new profile's curves.
 const CHECK_GRAY: u8 = 128;
+/// The other grays measured through pass 1, to correct their tint.
+const REFINE_GRAYS: [u8; 15] = [24, 32, 40, 48, 64, 80, 96, 112, 144, 160, 176, 192, 208, 224, 240];
 /// Time for Windows to load a newly associated profile.
 pub const PROFILE_SETTLE: Duration = Duration::from_secs(4);
 /// Time for the screen to go from SDR white to the HDR gray while adjusting.
@@ -397,7 +400,7 @@ impl Flow {
                 self.report.push_str(&model_report(&model, self.targets));
                 let target = cal::target_matrix(&model, self.targets.white);
                 let space = DeviceSpace::new(&model, self.targets.white).ok_or("the measured primaries are not independent")?;
-                let profile = cal::calibrated_profile(&model, self.targets, &space, "colorprobe calibration (pass 1)".into());
+                let profile = cal::calibrated_profile(&model, self.targets, &space, &GrayCorrection::none(), "colorprobe calibration (pass 1)".into());
                 let name = self.first_name.clone();
                 let wait = self.install_as_default(&name, &profile)?;
                 self.model = Some(model);
@@ -408,7 +411,10 @@ impl Flow {
                 Ok(Some(applied_check_batch(wait)))
             }
             Phase::Primaries => {
-                let [black, r, g, b, white, gray] = readings else { return Err("expected 6 readings".into()) };
+                let [black, r, g, b, white, gray, grays @ ..] = readings else { return Err("missing readings".into()) };
+                if grays.len() < REFINE_GRAYS.len() {
+                    return Err("missing readings".into());
+                }
                 let col = |p: &Xyz| [p.x - black.x, p.y - black.y, p.z - black.z];
                 let measured = Mat3::from_columns(col(r), col(g), col(b));
                 let (Some(model), Some(space), Some(target)) = (&self.model, &self.space, &self.target) else {
@@ -436,7 +442,12 @@ impl Flow {
                 let refined = space.refine(&response, &target).ok_or("measured primaries are not independent")?;
                 let _ = writeln!(self.report, "Declared space after pass 1:\n{}\nRefined:\n{}", fmt_space(space), fmt_space(&refined));
                 check_refinement(&space.declared, &refined.declared)?;
-                let profile = cal::calibrated_profile(model, self.targets, &refined, format!("colorprobe calibration {}", timestamp()));
+                let measured = |code: u8, xyz: &Xyz| Reading { code: f64::from(code) / 255.0, xyz: *xyz };
+                let mut ramp: Vec<Reading> = REFINE_GRAYS.iter().zip(grays).map(|(&code, xyz)| measured(code, xyz)).collect();
+                ramp.push(measured(CHECK_GRAY, gray));
+                let gray = GrayCorrection::from_grays(model, self.targets.tone, *white, &ramp).ok_or("could not make sense of the grays")?;
+                self.report.push_str(&gray_correction_report(&gray));
+                let profile = cal::calibrated_profile(model, self.targets, &refined, &gray, format!("colorprobe calibration {}", timestamp()));
                 let name = self.final_name.clone();
                 let wait = self.install_as_default(&name, &profile)?;
                 self.phase = Phase::After;
@@ -1306,8 +1317,19 @@ fn white_start_batch(wait: ProfileWait) -> Batch {
     }
 }
 
+/// What the gray correction does, at a few levels.
+fn gray_correction_report(gray: &GrayCorrection) -> String {
+    let mut s = String::from("Gray correction (each channel's light, changed by):\n");
+    let _ = writeln!(s, "  {:<6} {:>7} {:>7} {:>7}", "level", "red", "green", "blue");
+    for code in REFINE_GRAYS.iter().step_by(2) {
+        let [r, g, b] = std::array::from_fn(|c| (gray.factor(c, f64::from(*code) / 255.0) - 1.0) * 100.0);
+        let _ = writeln!(s, "  {code:<6} {r:>+6.1}% {g:>+6.1}% {b:>+6.1}%");
+    }
+    s
+}
+
 /// Measure what Windows does with the pass 1 profile: black, the three
-/// channels, white and a mid gray.
+/// channels, white, a mid gray and the grays to correct.
 fn applied_check_batch(wait: ProfileWait) -> Batch {
     let mut patches = vec![("black".to_owned(), PatchColor::Untagged8([0, 0, 0]))];
     for (c, name) in ["red", "green", "blue"].iter().enumerate() {
@@ -1316,9 +1338,11 @@ fn applied_check_batch(wait: ProfileWait) -> Batch {
         patches.push(((*name).to_owned(), PatchColor::Untagged8(rgb)));
     }
     patches.push(("white".to_owned(), PatchColor::Untagged8([255; 3])));
-    patches.push((format!("gray {CHECK_GRAY}"), PatchColor::Untagged8([CHECK_GRAY; 3])));
+    for code in std::iter::once(CHECK_GRAY).chain(REFINE_GRAYS) {
+        patches.push((format!("gray {code}"), PatchColor::Untagged8([code; 3])));
+    }
     Batch {
-        title: "Checking how Windows applies it",
+        title: "Checking how Windows applies it, and the grays",
         patches,
         settle_first: PROFILE_SETTLE,
         wait_for: Some(wait),

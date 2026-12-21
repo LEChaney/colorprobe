@@ -317,7 +317,7 @@ fn sources_section(app: &mut App, ui: &mut Ui) {
     };
     insight_list(ui, &color_source::summarize(&sources, actual.as_ref(), &hypotheses));
     if actual.is_none() || app.last_srgb().is_none() {
-        ui.small("Run the native gamut check and the sRGB accuracy test (without converting patches) to see which description Windows used.");
+        ui.small("Run the native gamut check and the sRGB accuracy test (with \"Convert patches\" unticked) to see which description Windows used.");
     }
 
     ui.add_space(6.0);
@@ -326,14 +326,15 @@ fn sources_section(app: &mut App, ui: &mut Ui) {
         "Measures the sRGB test again with this display's profile associations removed, so \
          Windows falls back to the EDID, then puts them back exactly as they were (also if \
          cancelled or the app closes). The profile files are not touched. Needs a finished \
-         sRGB accuracy test, without converting patches, to compare with.",
+         sRGB accuracy test, with \"Convert patches\" unticked, to compare with.",
     );
     let has_profile = sources.setup.as_ref().is_some_and(|s| s.default_profile.is_some() || !s.profiles.is_empty());
     let enabled = can_start(app) && app.last_srgb().is_some() && has_profile;
     if ui
         .add_enabled(enabled, egui::Button::new("Compare without the profile"))
         .on_disabled_hover_text(if has_profile {
-            "Run the sRGB accuracy test first (with the patch window and instrument ready)."
+            "First run the sRGB accuracy test, with the patch window and instrument ready. If Auto Color Management \
+             is off, untick \"Convert patches with the display's profile\" for it."
         } else {
             "This display has no profile to remove."
         })

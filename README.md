@@ -221,8 +221,8 @@ The display's mode comes from `DisplayConfigGetDeviceInfo`.
 In plain SDR, where Windows converts nothing, the app can do what a
 color-managed app does: **Convert patches with the display's profile** (Probe
 page and accuracy test) runs every requested color through the default
-profile's matrix and tone curves and sends the resulting 8-bit values. Left
-off, the patch window behaves like an app without color management.
+profile's matrix and tone curves and sends the resulting 8-bit values. It is
+on by default. Off, the patch window behaves like an app without color management.
 
 A measurement goes like this:
 

@@ -143,7 +143,8 @@ pub struct App {
     pub patch: Patch,
     /// User option: where Windows doesn't manage colors, convert patches with
     /// the display's profile, like a color-managed app. Applies to the Probe
-    /// page and the accuracy test; other checks need the raw values.
+    /// page and the accuracy test; other checks need the raw values. On by
+    /// default, so results compare with a calibration's own.
     pub convert_with_profile: bool,
     /// When the patch window is off, the color another app is showing
     /// (so the probe can compare against it). `None` = unknown.
@@ -254,7 +255,7 @@ impl App {
             error: None,
             tab: Tab::Probe,
             patch,
-            convert_with_profile: false,
+            convert_with_profile: true,
             external_color: None,
             sensor_display: None,
             displays: platform::displays(),

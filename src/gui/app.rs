@@ -169,8 +169,8 @@ pub struct App {
     /// The native gamut measured last, by a display check or a calibration,
     /// and the GDI name of its display.
     native_gamut: Option<(String, Triangle)>,
-    /// Correction files ranked by how well they fit the last check's primaries.
-    pub ccss_ranking: Vec<ccss_match::Candidate>,
+    /// Corrections ranked by how well they fit the last check's primaries.
+    pub corrections: super::corrections::Corrections,
     /// The correction file shown in the Sensor tab's spectrum viewer.
     pub spectrum_file: Option<PathBuf>,
     /// Which spaces the accuracy test covers (in [`TestSpace::ALL`] order).
@@ -271,7 +271,7 @@ impl App {
             check: None,
             last_check: None,
             native_gamut: None,
-            ccss_ranking: Vec::new(),
+            corrections: Default::default(),
             spectrum_file: None,
             accuracy_selected: [true; 4],
             last_accuracy: Vec::new(),
@@ -325,13 +325,23 @@ impl App {
     }
 
     /// Rank the known correction files against a check's native primaries.
-    fn rank_corrections(&self, check: &DisplayCheck) -> Vec<ccss_match::Candidate> {
-        let (DeviceState::Ready { curves, .. }, Some(cal)) = (&self.device, &self.calibration) else {
-            return Vec::new();
+    fn rank_corrections(&mut self, check: &DisplayCheck) {
+        let (DeviceState::Ready { curves, .. }, Some(cal)) = (&self.device, &self.calibration) else { return };
+        let Some(display) = ccss_match::Fingerprint::from_xyz(cal, [check.red, check.green, check.blue], check.white)
+        else {
+            return;
         };
-        let raw = [check.red, check.green, check.blue].map(|xyz| ccss_match::raw_from_xyz(cal, xyz));
-        let [Some(r), Some(g), Some(b)] = raw else { return Vec::new() };
-        ccss_match::rank(&self.ccss_files, curves, [r, g, b])
+        let model = self.measured_display().map(|d| d.friendly_name.clone()).unwrap_or_default();
+        let matcher = ccss_match::Matcher { sensors: curves, observer: &self.explain.observer, display, model: &model };
+        self.corrections.rank(&self.ccss_files, &matcher);
+    }
+
+    /// The connected instrument's sensor curves.
+    pub fn sensor_curves(&self) -> Option<&crate::device::eeprom::SensorCurves> {
+        match &self.device {
+            DeviceState::Ready { curves, .. } => Some(curves),
+            _ => None,
+        }
     }
 
     pub fn use_ccss(&mut self, path: PathBuf) {
@@ -919,7 +929,7 @@ Cancelled: the previous profile is the default again.", flow.report());
             return;
         }
         let check = DisplayCheck::from_native_results(&run.results, run.mode);
-        self.ccss_ranking = self.rank_corrections(&check);
+        self.rank_corrections(&check);
         self.white_reference = Some(check.white);
         self.remember_gamut(check.triangle());
         self.last_check = Some(check);

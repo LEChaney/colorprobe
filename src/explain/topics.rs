@@ -225,7 +225,7 @@ const TOPICS: &[Topic] = &[
                 "How to be sure",
                 "Strongest to weakest evidence: (1) a CCSS measured with a spectrometer on \
                  your exact model (DisplayCAL's online correction database is searchable \
-                 by model); (2) the panel's backlight type from its datasheet or a review \
+                 by model; the Display check's Get more corrections downloads it); (2) the panel's backlight type from its datasheet or a review \
                  that measured its spectrum; (3) the Display check's fingerprint test, which \
                  measures how each of the panel's primaries splits across the three sensors \
                  and ranks every CCSS file by how closely its spectra would split the same \

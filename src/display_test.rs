@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, bail};
 
 use colorprobe::color::matrix_shaper::MatrixShaper;
 use colorprobe::color::patch_color::PatchColor;
-use colorprobe::color::{ccss, ccss_match};
+use colorprobe::color::{ccss, ccss_database, ccss_match};
 use colorprobe::color::gamut::Triangle;
 use colorprobe::color::xyz::{Xy, Xyz};
 use colorprobe::device::measure::MeasureSettings;
@@ -152,7 +152,8 @@ pub fn run(options: &Options, ccss: Option<&Path>, native: bool, spaces: &[TestS
         }
         print_insights(&display_check::summarize(&ctx, &c));
         println!();
-        print_ccss_ranking(&runner.session, &c);
+        let model = runner.display.as_ref().map(|d| d.friendly_name.clone());
+        print_ccss_ranking(&runner.session, &c, model.as_deref());
         check = Some(c);
     }
 
@@ -398,27 +399,59 @@ pub fn parse_spaces(s: &str) -> Result<Vec<TestSpace>, String> {
 }
 
 /// Which correction files' spectra behave most like this panel's primaries.
-fn print_ccss_ranking(session: &Session, check: &DisplayCheck) {
-    let cal = session.calibration();
-    let raw = [check.red, check.green, check.blue].map(|xyz| ccss_match::raw_from_xyz(cal, xyz));
-    let [Some(r), Some(g), Some(b)] = raw else { return };
-    let ranked = ccss_match::rank(&ccss::discover_files(), session.sensor_curves(), [r, g, b]);
-    if ranked.is_empty() {
+fn print_ccss_ranking(session: &Session, check: &DisplayCheck, runner_model: Option<&str>) {
+    let primaries = [check.red, check.green, check.blue];
+    let Some(display) = ccss_match::Fingerprint::from_xyz(session.calibration(), primaries, check.white) else { return };
+    let database = match ccss_database::file().map(|p| ccss_database::load(&p)) {
+        Some(Ok(entries)) => entries,
+        Some(Err(e)) => {
+            eprintln!("Could not read the downloaded corrections: {e}");
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
+    let model = runner_model.unwrap_or_default();
+    let matcher = ccss_match::Matcher { sensors: session.sensor_curves(), observer: session.observer(), display, model };
+    let ranking = matcher.rank(&ccss::discover_files(), &database);
+    if ranking.candidates.is_empty() {
         return;
     }
     println!("== Which correction fits? (sensor fingerprint of the primaries; lower is closer) ==");
-    println!("  {:>6} {:>6} {:>6} {:>6}  file — technology", "mean", "red", "green", "blue");
-    for c in &ranked {
+    let votes: Vec<String> = ranking.votes.iter().map(|(b, n)| format!("{n} {}", b.name())).collect();
+    println!("  Backlight of the {} closest that can make this red: {}", ranking.voters(), votes.join(", "));
+    match ranking.recommended {
+        Some(i) => println!("  Suggested: {}", ranking.candidates[i].name),
+        None => println!("  No suggestion: the closest don't agree on a backlight. Measure in the display's native or widest mode."),
+    }
+    if database.is_empty() {
+        println!("  (Run `colorprobe get-corrections` to compare with thousands more.)");
+    }
+    println!("  {:>6} {:>6} {:>6} {:>6} {:>7}  correction — backlight from its spectra", "mean", "red", "green", "blue", "white");
+    let shown = if database.is_empty() { usize::MAX } else { 40 };
+    let suggested = ranking.recommended.and_then(|i| ranking.candidates.get(i)).filter(|_| ranking.recommended >= Some(shown));
+    for c in ranking.candidates.iter().take(shown).chain(suggested) {
         let p = c.score.per_primary;
+        let mut notes = String::new();
+        if c.red_out_of_reach {
+            notes.push_str("  [can't make this red]");
+        }
+        if c.same_model {
+            notes.push_str("  [this model]");
+        }
         println!(
-            "  {:>6.1} {:>6.1} {:>6.1} {:>6.1}  {} — {}",
+            "  {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>7}  {} — {}{notes}",
             c.score.mean,
             p[0],
             p[1],
             p[2],
-            ccss_match::short_name(&c.path),
-            c.technology
+            c.white_shift.map_or("—".into(), |s| format!("{s:.4}")),
+            c.name,
+            c.backlight.map_or("?", |b| b.name()),
         );
     }
+    if ranking.candidates.len() > shown {
+        println!("  … and {} more", ranking.candidates.len() - shown);
+    }
+    println!("  White: how far white moves (Δu′v′) from the suggested correction's reading; up to 0.002 is hard to see.");
     println!();
 }

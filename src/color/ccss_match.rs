@@ -15,9 +15,12 @@
 
 use std::path::{Path, PathBuf};
 
-use super::calibration::{Calibration, sensor_response};
+use super::backlight::Backlight;
+use super::calibration::{Calibration, CalibrationSource, sensor_response};
 use super::ccss::Ccss;
-use super::xyz::Xyz;
+use super::ccss_database::Entry;
+use super::observer::Observer;
+use super::xyz::{Uv, Xyz};
 use crate::device::eeprom::SensorCurves;
 
 /// How a channel split is written: fractions of the total, summing to 1.
@@ -81,35 +84,204 @@ pub fn raw_from_xyz(calibration: &Calibration, xyz: Xyz) -> Option<[f64; 3]> {
     Some(calibration.matrix.inverse()?.apply(xyz.to_array()))
 }
 
-/// One correction file and how well it fits.
+/// Where a correction comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Origin {
+    /// A `.ccss` file on this computer.
+    File(PathBuf),
+    /// An entry of the downloaded database, by position.
+    Database(usize),
+}
+
+/// One correction, compared with the measured display.
 #[derive(Debug, Clone)]
 pub struct Candidate {
-    pub path: PathBuf,
-    pub display: String,
-    pub technology: String,
+    pub origin: Origin,
+    pub name: String,
+    /// The backlight its spectra show, whatever the file calls it.
+    pub backlight: Option<Backlight>,
     pub score: MatchScore,
+    /// The display's red is purer than any red in this file, so its spectra
+    /// come from a different kind of display.
+    pub red_out_of_reach: bool,
+    /// Measured on this display's model, going by its name.
+    pub same_model: bool,
+    /// A lab-measured average of several displays of one kind.
+    pub is_family: bool,
+    /// How far white moves (Δu′v′) if this is used instead of the recommendation.
+    pub white_shift: Option<f64>,
+    /// The display's white, read with this correction.
+    white: Option<Uv>,
 }
 
-/// Score every file and sort, best match first. Unreadable files are skipped.
-pub fn rank(files: &[PathBuf], sensors: &SensorCurves, primaries_hz: [[f64; 3]; 3]) -> Vec<Candidate> {
-    let mut out: Vec<Candidate> = files
-        .iter()
-        .filter_map(|path| {
+/// What the sensors saw of the display (Hz).
+#[derive(Debug, Clone, Copy)]
+pub struct Fingerprint {
+    pub primaries: [[f64; 3]; 3],
+    pub white: [f64; 3],
+}
+
+impl Fingerprint {
+    /// Undo the calibration that turned the readings into XYZ.
+    pub fn from_xyz(calibration: &Calibration, primaries: [Xyz; 3], white: Xyz) -> Option<Fingerprint> {
+        let [r, g, b] = primaries.map(|xyz| raw_from_xyz(calibration, xyz));
+        Some(Fingerprint { primaries: [r?, g?, b?], white: raw_from_xyz(calibration, white)? })
+    }
+}
+
+/// All corrections, compared with one display.
+#[derive(Debug, Clone, Default)]
+pub struct Ranking {
+    /// Closest first.
+    pub candidates: Vec<Candidate>,
+    /// Backlights of the closest candidates, most common first.
+    pub votes: Vec<(Backlight, usize)>,
+    /// Position in `candidates` of the one to use.
+    pub recommended: Option<usize>,
+}
+
+/// How many of the closest candidates vote on the backlight.
+const VOTERS: usize = 50;
+/// How many decide which white to trust.
+const WHITE_VOTERS: usize = 20;
+/// A family file may differ this much from their white (Δu′v′): hard to see.
+const SAME_WHITE: f64 = 0.002;
+/// Reds this much purer than a file's own are out of its reach. The margin
+/// covers differences between units of the same kind of display.
+const RED_MARGIN: f64 = 1.25;
+
+/// Compares corrections with one display.
+pub struct Matcher<'a> {
+    pub sensors: &'a SensorCurves,
+    pub observer: &'a Observer,
+    pub display: Fingerprint,
+    /// The monitor's own name, to find corrections made for its model.
+    pub model: &'a str,
+}
+
+impl Matcher<'_> {
+    /// Rank correction files and, if downloaded, the online database.
+    pub fn rank(&self, files: &[PathBuf], database: &[Entry]) -> Ranking {
+        let from_files = files.iter().filter_map(|path| {
             let ccss = Ccss::load(path).ok()?;
-            let score = score(&ccss, sensors, primaries_hz)?;
-            Some(Candidate {
-                path: path.clone(),
-                display: ccss.display().to_owned(),
-                technology: ccss.technology().to_owned(),
-                score,
-            })
+            self.compare(&ccss, short_name(path), Origin::File(path.clone()))
+        });
+        let from_database = database
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| self.compare(&e.ccss, e.name.clone(), Origin::Database(i)));
+        Ranking::new(from_files.chain(from_database).collect())
+    }
+
+    fn compare(&self, ccss: &Ccss, name: String, origin: Origin) -> Option<Candidate> {
+        let score = score(ccss, self.sensors, self.display.primaries)?;
+        if !score.mean.is_finite() {
+            return None;
+        }
+        let calibration =
+            Calibration::from_spectra(self.sensors, self.observer, &ccss.spectra, CalibrationSource::Generic).ok();
+        let is_family = matches!(origin, Origin::File(_))
+            && name.contains("Family")
+            && ccss.keyword("REFERENCE").is_some_and(|r| r.contains("CS1000"));
+        Some(Candidate {
+            origin,
+            backlight: Backlight::from_spectra(&ccss.spectra),
+            red_out_of_reach: self.red_out_of_reach(ccss),
+            same_model: names_model(&name, self.model) || names_model(ccss.display(), self.model),
+            is_family,
+            white_shift: None,
+            white: calibration.and_then(|c| Some(c.to_xyz(self.display.white).xy()?.to_uv())),
+            name,
+            score,
         })
-        .collect();
-    out.sort_by(|a, b| a.score.mean.total_cmp(&b.score.mean));
-    out
+    }
+
+    /// The purer and deeper a red, the less of it the green sensor sees
+    /// compared with the red one. Mixing in other primaries can only add
+    /// green, so a display can't be redder than its own spectra.
+    fn red_out_of_reach(&self, ccss: &Ccss) -> bool {
+        let purity = |hz: [f64; 3]| if hz[1] > 0.0 { hz[0] / hz[1] } else { 0.0 };
+        let reach = ccss.spectra.iter().map(|s| purity(sensor_response(self.sensors, s))).fold(0.0, f64::max);
+        purity(self.display.primaries[0]) > RED_MARGIN * reach
+    }
 }
 
-/// The file name without extension, for compact lists.
+impl Ranking {
+    fn new(mut candidates: Vec<Candidate>) -> Ranking {
+        // Files come first in a tie, so the copies dropped are the database's.
+        candidates.sort_by(|a, b| a.score.mean.total_cmp(&b.score.mean));
+        candidates.dedup_by(|b, a| {
+            matches!(b.origin, Origin::Database(_)) && (a.score.mean - b.score.mean).abs() < 1e-9
+        });
+        let mut ranking = Ranking { votes: votes(&candidates), candidates, recommended: None };
+        ranking.recommended = ranking.recommend();
+        let white = ranking.recommended.and_then(|i| ranking.candidates[i].white);
+        for c in &mut ranking.candidates {
+            c.white_shift = white.zip(c.white).map(|(a, b)| a.distance(b));
+        }
+        ranking
+    }
+
+    /// The candidate to use. Prefers one made for this model, then the
+    /// lab-measured family file, then the closest. The first two must have the
+    /// likely backlight, and must agree about white with the closest ones.
+    fn recommend(&self) -> Option<usize> {
+        let backlight = self.clear_winner()?;
+        let fits = |c: &&Candidate| c.backlight == Some(backlight) && !c.red_out_of_reach && c.white.is_some();
+        let white = middle_white(self.candidates.iter().filter(fits).take(WHITE_VOTERS).filter_map(|c| c.white))?;
+        let agrees = |c: &Candidate| c.white.is_some_and(|w| w.distance(white) <= SAME_WHITE);
+        let first = |wanted: &dyn Fn(&Candidate) -> bool| self.candidates.iter().position(|c| fits(&c) && wanted(c));
+        first(&|c| c.same_model && agrees(c)).or_else(|| first(&|c| c.is_family && agrees(c))).or_else(|| first(&|_| true))
+    }
+
+    /// The backlight most of the closest candidates share, if one clearly
+    /// leads: twice the votes of the next, and at least three.
+    pub fn clear_winner(&self) -> Option<Backlight> {
+        let (first, n) = *self.votes.first()?;
+        let second = self.votes.get(1).map_or(0, |v| v.1);
+        (n >= 3 && n >= 2 * second).then_some(first)
+    }
+
+    /// How many candidates voted.
+    pub fn voters(&self) -> usize {
+        self.votes.iter().map(|(_, n)| n).sum()
+    }
+}
+
+/// Count the backlights of the closest candidates that can make the
+/// display's red. With few candidates, only the closest quarter votes.
+fn votes(candidates: &[Candidate]) -> Vec<(Backlight, usize)> {
+    let voters = (candidates.len() / 4).clamp(3, VOTERS);
+    let mut votes: Vec<(Backlight, usize)> = Vec::new();
+    for b in candidates.iter().filter(|c| !c.red_out_of_reach).filter_map(|c| c.backlight).take(voters) {
+        match votes.iter_mut().find(|(v, _)| *v == b) {
+            Some((_, n)) => *n += 1,
+            None => votes.push((b, 1)),
+        }
+    }
+    votes.sort_by_key(|(_, n)| std::cmp::Reverse(*n)); // stable: a tie goes to the closest
+    votes
+}
+
+/// The median of several whites, so a few bad files don't move it.
+fn middle_white(whites: impl Iterator<Item = Uv>) -> Option<Uv> {
+    let (mut u, mut v): (Vec<f64>, Vec<f64>) = whites.map(|w| (w.u, w.v)).unzip();
+    let median = |values: &mut Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values.get(values.len() / 2).copied()
+    };
+    Some(Uv { u: median(&mut u)?, v: median(&mut v)? })
+}
+
+/// Does a correction's name contain this monitor's name? Ignores spaces and
+/// case. Very short names would match by accident.
+fn names_model(name: &str, model: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let model = plain(model);
+    model.len() >= 5 && plain(name).contains(&model)
+}
+
+/// A file's name without its folder and extension.
 pub fn short_name(path: &Path) -> String {
     path.file_stem().map_or_else(|| path.display().to_string(), |s| s.to_string_lossy().into_owned())
 }
@@ -132,5 +304,62 @@ mod tests {
         let a = split([800.0, 98.0, 9.5]).unwrap();
         let b = split([800.0, 98.0, 19.0]).unwrap();
         assert!(split_distance(a, b) > 50.0);
+    }
+
+    fn candidate(name: &str, backlight: Backlight, mean: f64, white_u: f64) -> Candidate {
+        Candidate {
+            origin: Origin::Database(0),
+            name: name.into(),
+            backlight: Some(backlight),
+            score: MatchScore { per_primary: [mean; 3], mean },
+            red_out_of_reach: false,
+            same_model: false,
+            is_family: false,
+            white_shift: None,
+            white: Some(Uv { u: white_u, v: 0.47 }),
+        }
+    }
+
+    fn recommended(candidates: Vec<Candidate>) -> String {
+        let r = Ranking::new(candidates);
+        r.candidates[r.recommended.unwrap()].name.clone()
+    }
+
+    #[test]
+    fn a_family_file_is_preferred_if_it_agrees_about_white() {
+        let list = |family_u: f64| {
+            let mut list: Vec<Candidate> =
+                (0..20).map(|i| candidate(&format!("user {i}"), Backlight::Pfs, 5.0 + i as f64, 0.198)).collect();
+            list.push(candidate("closest", Backlight::WhiteLed, 1.0, 0.205));
+            list.push(Candidate { is_family: true, ..candidate("family", Backlight::Pfs, 40.0, family_u) });
+            list
+        };
+        assert_eq!(recommended(list(0.199)), "family");
+        assert_eq!(recommended(list(0.206)), "user 0");
+    }
+
+    #[test]
+    fn files_that_cannot_make_the_red_do_not_vote() {
+        let mut list: Vec<Candidate> = (0..12)
+            .map(|i| Candidate { red_out_of_reach: true, ..candidate("no", Backlight::Fluorescent, i as f64, 0.2) })
+            .collect();
+        list.push(candidate("yes", Backlight::Pfs, 60.0, 0.2));
+        list.extend((0..3).map(|i| candidate("also", Backlight::Pfs, 70.0 + i as f64, 0.2)));
+        let r = Ranking::new(list);
+        assert_eq!(r.votes, [(Backlight::Pfs, 4)]);
+        assert_eq!(r.candidates[r.recommended.unwrap()].name, "yes");
+    }
+
+    #[test]
+    fn no_suggestion_without_a_clear_winner() {
+        let kinds = [Backlight::Pfs, Backlight::WhiteLed, Backlight::Pfs, Backlight::WhiteLed, Backlight::Pfs];
+        let list = kinds.iter().enumerate().map(|(i, b)| candidate("x", *b, i as f64, 0.2)).collect();
+        assert_eq!(Ranking::new(list).recommended, None);
+    }
+
+    #[test]
+    fn model_names_ignore_spaces_and_case() {
+        assert!(names_model("Dell, DELL U2720Q (i1 Pro 2)", "Dell U2720Q"));
+        assert!(!names_model("LG 27GL83A", "LG"));
     }
 }

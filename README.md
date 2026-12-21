@@ -35,8 +35,15 @@ Display Pro HL on Windows 11.
 * **Find the right spectral correction.** After the native check, every CCSS
   file found (DisplayCAL, ArgyllCMS) is ranked by a sensor fingerprint: how
   each of the panel's primaries splits across the three sensors, compared with
-  how each file's spectra would split. The Sensor tab plots the spectra inside
-  any CCSS file.
+  how each file's spectra would split. **Get more corrections** adds the
+  thousands users have shared in DisplayCAL's online database. Since their
+  technology labels are often wrong, colorprobe reads each file's backlight
+  from its spectra, counts the backlights of the 50 closest, and suggests a
+  correction of the likely kind: one made for the display's model, else the
+  lab-measured family file if it agrees about white with the closest ones.
+  Files whose reds are all less pure than the display's are flagged, and each
+  row shows how far white would move with it. The Sensor tab plots the
+  spectra inside any CCSS file.
 * **See where Windows gets each display's colors.** The Display check's third
   section reads the display's EDID, default profile (primaries, vcgt, MHC2)
   and the colorimetry Windows reports to apps (DXGI), names the installed
@@ -150,6 +157,7 @@ colorprobe web-probe [--suites sdr,gamut,hdr,images] [--area 0.1] [--port 8723]
 colorprobe calibrate [--white d65|native] [--tone srgb|2.2] [--adjust-white [--brightness 120]]
                                 measure the display and install an MHC2 calibration profile, SDR (ACM on or off) or HDR (experimental;
                                 also in the app: Display check → Calibrate)
+colorprobe get-corrections      download the corrections shared in DisplayCAL's online database (about 35 MB)
 colorprobe test-display [--ccss FILE] [--spaces srgb,p3,adobe,rec2020|all|none] [--no-native] [--profile-ab] [--display DISPLAY2] [--convert]
                                 native gamut + color space accuracy, patch window fullscreen
 ```
@@ -191,6 +199,7 @@ src/
 │   ├── ccss (CCSS file parser) and calibration (sensor → XYZ matrix)
 │   ├── difference (CIELAB, CIEDE2000)
 │   ├── ccss_match (which correction fits: sensor fingerprint)
+│   ├── ccss_database (DisplayCAL's online corrections), backlight (kind from spectra)
 │   └── patch_color (what is asked of the display: 8-bit untagged or scRGB)
 ├── explain/       numbers → plain-language insights and articles
 ├── platform/      what the OS does to colors (Windows SDR / ACM / HDR per display)

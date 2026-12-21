@@ -60,7 +60,8 @@ if (-not $NoCorrections) {
     New-Item -ItemType Directory -Force $ccssDir | Out-Null
     $seen = @{}
     foreach ($base in @("$env:ProgramData\ArgyllCMS", "$env:APPDATA\ArgyllCMS", "$env:APPDATA\DisplayCAL",
-                        "$env:LOCALAPPDATA\ArgyllCMS", "$env:LOCALAPPDATA\DisplayCAL", "$env:APPDATA\colorprobe")) {
+                        "$env:LOCALAPPDATA\ArgyllCMS", "$env:LOCALAPPDATA\DisplayCAL", "$env:APPDATA\colorprobe",
+                        "$env:LOCALAPPDATA\colorprobe")) {
         if (-not (Test-Path $base)) { continue }
         Get-ChildItem $base -Recurse -Filter '*.ccss' -File -ErrorAction SilentlyContinue | ForEach-Object {
             if (-not $seen.ContainsKey($_.Name)) {

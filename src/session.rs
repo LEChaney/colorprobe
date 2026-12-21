@@ -108,6 +108,11 @@ impl Session {
         &self.identity
     }
 
+    /// The color matching functions readings are given for.
+    pub fn observer(&self) -> &Observer {
+        &self.observer
+    }
+
     pub fn sensor_curves(&self) -> &SensorCurves {
         &self.curves
     }

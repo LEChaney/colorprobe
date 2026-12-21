@@ -60,6 +60,10 @@ enum Command {
     Explain { topic: Option<String> },
     /// List each display and how Windows color-manages it.
     Displays,
+    /// Download the corrections users have shared in DisplayCAL's online
+    /// database (about 35 MB). test-display and the Display check then rank
+    /// them too.
+    GetCorrections,
     /// Run the display tests: native gamut, then color space accuracy.
     TestDisplay {
         /// Spectral correction file for the display being measured.
@@ -227,6 +231,12 @@ fn main() -> Result<()> {
         Command::Explain { topic } => explain(topic),
         Command::Displays => {
             displays();
+            Ok(())
+        }
+        Command::GetCorrections => {
+            let n = colorprobe::color::ccss_database::download().map_err(anyhow::Error::msg)?;
+            let path = colorprobe::color::ccss_database::file().map_or_else(String::new, |p| p.display().to_string());
+            println!("Downloaded {n} corrections to {path}");
             Ok(())
         }
         Command::PatchWindow => colorprobe::gui::patch_window::run(),

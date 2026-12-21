@@ -11,6 +11,8 @@
 //! * [`paint`] — a light's color as paint for a multiply layer.
 //! * [`patch_color`] — what color is asked of the display, via 8-bit or scRGB.
 //! * [`ccss`] — reading display spectral sample files.
+//! * [`backlight`] — reads the kind of backlight from its spectra.
+//! * [`ccss_database`] — DisplayCAL's online collection of corrections.
 //! * [`ccss_match`] — which correction file's spectra behave like this display.
 //! * [`icc`] — the parts of an ICC display profile Windows uses (primaries, vcgt, MHC2).
 //! * [`matrix_shaper`] — converting colors with a display's profile, as color-managed apps do.
@@ -22,6 +24,8 @@
 pub mod adaptation;
 pub mod calibration;
 pub mod ccss;
+pub mod backlight;
+pub mod ccss_database;
 pub mod ccss_match;
 pub mod difference;
 pub mod gamut;

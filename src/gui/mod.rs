@@ -13,6 +13,7 @@
 pub mod ambient_tab;
 pub mod app;
 pub mod check_tab;
+pub mod corrections;
 pub mod diagram;
 pub mod learn_tab;
 pub mod dpi_drag;

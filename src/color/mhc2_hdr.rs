@@ -20,6 +20,8 @@
 //!   of the grays, not the brightness. Above the range where the panel tracks
 //!   (its peak, or where it dims large bright areas), the tables fade back to
 //!   unchanged, so highlights are left to the display's own tone mapping.
+//!   The grays are then measured once more through the first tables, and any
+//!   tint left is corrected level by level.
 //! * **Color.** Measure a few known colors to learn how the display renders
 //!   BT.2020 signals, and set the matrix so colors come out right.
 //! * **Metadata.** Record the real black, peak and primaries in the profile:
@@ -28,7 +30,7 @@
 use super::icc::Mhc2;
 use super::icc_write::{Colorants, DisplayProfile, ToneCurve};
 use super::matrix::Mat3;
-use super::mhc2_calibration::{ChannelCurve, LUT_SIZE, mhc2_matrix, xyz_of_column};
+use super::mhc2_calibration::{ChannelCurve, GrayCorrection, GrayShares, LUT_SIZE, mhc2_matrix, xyz_of_column};
 use super::rgb_space::{RgbSpace, TransferFunction};
 use super::temperature::D65;
 use super::xyz::{Xy, Xyz};
@@ -182,8 +184,43 @@ impl HdrModel {
         Ok(HdrModel { black: m.black, response, curves, top, scale, track_max, peak, primaries, tracking })
     }
 
+    /// The [`LADDER`] levels where the panel tracks PQ, so the tables can
+    /// correct them.
+    pub fn tracked_levels(&self) -> impl Iterator<Item = f64> + '_ {
+        LADDER.into_iter().filter(|n| *n <= self.track_max)
+    }
+
+    /// The PQ signal each channel's table gets for a gray of `nits`, with
+    /// `matrix` in use.
+    pub fn gray_codes(matrix: &Mat3, nits: f64) -> [f64; 3] {
+        (RgbSpace::rec2020().xyz_to_rgb() * *matrix).apply(xyz_of_709([nits; 3])).map(|n| pq_code(n.max(0.0)))
+    }
+
+    /// How to correct grays, from (requested cd/m², reading) pairs measured
+    /// with `matrix` and uncorrected tables. They should have the color of
+    /// `white`, measured the same way at [`REFERENCE_WHITE`], and be as much
+    /// brighter or dimmer as asked. `None` if the readings make no sense.
+    pub fn gray_correction(&self, matrix: &Mat3, white: Xyz, grays: &[(f64, Xyz)]) -> Option<GrayCorrection> {
+        let to_channels = self.response.inverse()?;
+        let shares = |xyz: Xyz| to_channels.apply(sub(xyz, self.black));
+        let full = shares(white);
+        if grays.is_empty() || full.iter().any(|f| !f.is_finite() || *f <= 0.0) {
+            return None;
+        }
+        let points: Vec<GrayShares> = grays
+            .iter()
+            .map(|&(n, xyz)| GrayShares {
+                codes: Self::gray_codes(matrix, n),
+                wanted: full.map(|f| f * n / REFERENCE_WHITE),
+                got: shares(xyz),
+                light: xyz.y - self.black.y,
+            })
+            .collect();
+        Some(GrayCorrection::from_shares(&points))
+    }
+
     /// The MHC2 lookup tables (PQ signal in → PQ signal out).
-    pub fn lookup_tables(&self, size: usize) -> [Vec<f64>; 3] {
+    pub fn lookup_tables(&self, gray: &GrayCorrection, size: usize) -> [Vec<f64>; 3] {
         let (fade_from, fade_to) = (pq_code(self.track_max), pq_code(2.0 * self.track_max));
         std::array::from_fn(|c| {
             let mut best = 0.0f64;
@@ -192,7 +229,7 @@ impl HdrModel {
                     let v = i as f64 / (size - 1) as f64;
                     // In `response` units a channel should give exactly the
                     // nits it is asked for; the matrix sets the final level.
-                    let wanted = pq_nits(v) / self.top[c];
+                    let wanted = pq_nits(v) * gray.factor(c, v) / self.top[c];
                     let fixed = if wanted <= 1.0 { self.curves[c].signal_for(wanted) } else { v };
                     let weight = ((fade_to - v) / (fade_to - fade_from)).clamp(0.0, 1.0);
                     best = best.max(weight * fixed + (1.0 - weight) * v);
@@ -353,7 +390,7 @@ mod tests {
     #[test]
     fn tables_are_monotonic_and_fade_to_identity() {
         let model = HdrModel::from_measurements(&measure()).unwrap();
-        for lut in model.lookup_tables(1024) {
+        for lut in model.lookup_tables(&GrayCorrection::none(), 1024) {
             assert!(lut.windows(2).all(|w| w[1] >= w[0]));
             assert!((lut[1023] - 1.0).abs() < 1e-9);
         }
@@ -377,7 +414,7 @@ mod tests {
     fn calibration_fixes_grays_and_colors() {
         let model = HdrModel::from_measurements(&measure()).unwrap();
         let m = model.initial_matrix().unwrap();
-        let luts = model.lookup_tables(4096);
+        let luts = model.lookup_tables(&GrayCorrection::none(), 4096);
         for n in [5.0, 50.0, 100.0, 200.0] {
             let g = calibrated(&model, &m, &luts, [n; 3]);
             assert!((g.y / (model.scale * n) - 1.0).abs() < 0.03, "gray {n}: {}", g.y);
@@ -386,6 +423,37 @@ mod tests {
         }
         let red = calibrated(&model, &m, &luts, [100.0, 0.0, 0.0]).xy().unwrap();
         assert!((red.x - 0.64).abs() < 0.005 && (red.y - 0.33).abs() < 0.005, "red {red:?}");
+    }
+
+    /// A display whose grays pick up a yellow tint between black and white
+    /// once the first tables are in use.
+    #[test]
+    fn gray_correction_removes_a_tint() {
+        let model = HdrModel::from_measurements(&measure()).unwrap();
+        let m = model.initial_matrix().unwrap();
+        let show = |luts: &[Vec<f64>; 3], n: f64| {
+            let light = calibrated(&model, &m, luts, [n; 3]);
+            let space = RgbSpace::rec2020();
+            let mut rgb = space.xyz_to_rgb().apply(light.to_array());
+            // Strongest at 10 cd/m², gone at 1 and 100.
+            rgb[2] *= 1.0 - 0.08 * (1.0 - (n / 10.0).log10().abs()).max(0.0);
+            Xyz::from_array(space.rgb_to_xyz().apply(rgb))
+        };
+        let first = model.lookup_tables(&GrayCorrection::none(), 4096);
+        let white = show(&first, REFERENCE_WHITE);
+        let grays: Vec<(f64, Xyz)> = model.tracked_levels().map(|n| (n, show(&first, n))).collect();
+        let correction = model.gray_correction(&m, white, &grays).unwrap();
+        let second = model.lookup_tables(&correction, 4096);
+        let tint = |luts: &[Vec<f64>; 3], n: f64| show(luts, n).uv().unwrap().distance(white.uv().unwrap());
+        assert!(tint(&first, 10.0) > 0.004, "{}", tint(&first, 10.0));
+        for n in [2.0, 4.0, 10.0, 30.0, 60.0, 100.0, 200.0] {
+            assert!(tint(&second, n) < 0.001, "at {n}: {}", tint(&second, n));
+            let level = show(&second, n).y / (white.y * n / REFERENCE_WHITE);
+            assert!((level - 1.0).abs() < 0.01, "at {n}: {level}");
+        }
+        for lut in &second {
+            assert!(lut.windows(2).all(|w| w[1] >= w[0]) && (lut[4095] - 1.0).abs() < 1e-9);
+        }
     }
 
     #[test]

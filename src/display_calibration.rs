@@ -9,8 +9,8 @@
 //!
 //! 1. a temporary pass-through profile, to measure the bare panel;
 //! 2. a first calibrated profile, to see what Windows actually does with it;
-//! 3. the refined calibrated profile, which stays as the default. In SDR it
-//!    also corrects the grays measured through the first one.
+//! 3. the refined calibrated profile, which stays as the default. It also
+//!    corrects the grays measured through the first one.
 //!
 //! Optionally, between 1 and 2, the user first adjusts white with the
 //! monitor's own RGB sliders while the same batch of one white patch repeats
@@ -41,6 +41,7 @@ use crate::color::xyz::{Xy, Xyz};
 use crate::color::gamut::Triangle;
 use crate::explain::accuracy::{self, SpaceResult, TestSpace};
 use crate::explain::color_source::{DisplaySources, DxgiSource};
+use crate::explain::gray_tint::GrayTint;
 use crate::explain::tone_curve::{SDR_CODES, ToneCurve};
 use crate::platform::{self, ColorMode, DisplayInfo};
 
@@ -446,7 +447,8 @@ impl Flow {
                 let mut ramp: Vec<Reading> = REFINE_GRAYS.iter().zip(grays).map(|(&code, xyz)| measured(code, xyz)).collect();
                 ramp.push(measured(CHECK_GRAY, gray));
                 let gray = GrayCorrection::from_grays(model, self.targets.tone, *white, &ramp).ok_or("could not make sense of the grays")?;
-                self.report.push_str(&gray_correction_report(&gray));
+                let levels = REFINE_GRAYS.iter().step_by(2).map(|&code| (code.to_string(), [f64::from(code) / 255.0; 3]));
+                self.report.push_str(&gray_correction_report(&gray, levels));
                 let profile = cal::calibrated_profile(model, self.targets, &refined, &gray, format!("colorprobe calibration {}", timestamp()));
                 let name = self.final_name.clone();
                 let wait = self.install_as_default(&name, &profile)?;
@@ -483,8 +485,8 @@ impl Flow {
                 } else {
                     None
                 };
-                self.finish(&after, raw.as_ref(), &grays);
                 self.tone = ToneCurve::sdr(self.targets.tone, &grays);
+                self.finish(&after, raw.as_ref(), &grays);
                 self.after = Some(after);
                 Ok(None)
             }
@@ -713,6 +715,7 @@ impl Flow {
             self.report.push_str(&space_report("After, in apps without color management", raw));
         }
         self.report.push_str(&gray_report(grays, self.targets));
+        self.report_gray_tint();
         let average = |r: &SpaceResult| accuracy::averages(r).0;
         match (&self.baseline, raw) {
             (Some(b), None) => {
@@ -738,6 +741,12 @@ impl Flow {
             self.previous.as_deref().unwrap_or("none")
         );
         self.phase = Phase::Done;
+    }
+
+    fn report_gray_tint(&mut self) {
+        if let Some(tint) = self.tone.as_ref().and_then(GrayTint::new) {
+            let _ = writeln!(self.report, "Gray tint: {}", tint.summarize().text);
+        }
     }
 
     /// Remove everything this run installed except the final profile.
@@ -797,6 +806,17 @@ impl Flow {
             .zip(hdr::srgb_inputs())
             .map(|(name, c)| (format!("{name} ({:.0} cd/m² white)", hdr::REFERENCE_WHITE), self.nits(c)))
             .collect()
+    }
+
+    /// Measure what Windows does with the pass 1 profile: black, the
+    /// reference colors, white and the grays to correct.
+    fn hdr_check_patches(&self, model: &HdrModel) -> Vec<(String, PatchColor)> {
+        let mut patches = vec![("black".to_owned(), self.nits([0.0; 3]))];
+        patches.extend(self.reference_patches());
+        let w = hdr::REFERENCE_WHITE;
+        patches.push((format!("white ({w:.0} cd/m²)"), self.nits([w; 3])));
+        patches.extend(model.tracked_levels().map(|n| (format!("gray {n} cd/m²"), self.nits([n; 3]))));
+        patches
     }
 
     fn begin_hdr_native(&mut self) -> Result<Batch, String> {
@@ -895,20 +915,17 @@ impl Flow {
                 let model = HdrModel::from_measurements(&m)?;
                 self.report.push_str(&hdr_model_report(&model));
                 let first = model.initial_matrix().ok_or("the measured colors are not independent")?;
-                let profile = self.hdr_calibrated(&model, &first, "colorprobe HDR calibration (pass 1)".into());
+                let profile = self.hdr_calibrated(&model, &first, &GrayCorrection::none(), "colorprobe HDR calibration (pass 1)".into());
                 let name = self.first_name.clone();
                 self.install_as_default(&name, &profile)?;
+                let patches = self.hdr_check_patches(&model);
                 self.hdr_model = Some(model);
                 self.first = Some(first);
                 self.phase = Phase::Primaries;
-                let mut patches = vec![("black".to_owned(), self.nits([0.0; 3]))];
-                patches.extend(self.reference_patches());
-                let w = hdr::REFERENCE_WHITE;
-                patches.push((format!("white ({w:.0} cd/m²)"), self.nits([w; 3])));
-                Ok(Some(Batch { title: "Checking how Windows applies it", patches, settle_first: PROFILE_SETTLE, wait_for: None }))
+                Ok(Some(Batch { title: "Checking how Windows applies it, and the grays", patches, settle_first: PROFILE_SETTLE, wait_for: None }))
             }
             Phase::Primaries => {
-                let [black, r, g, b, white] = readings else { return Err("expected 5 readings".into()) };
+                let [black, r, g, b, white, grays @ ..] = readings else { return Err("missing readings".into()) };
                 let col = |p: &Xyz| [p.x - black.x, p.y - black.y, p.z - black.z];
                 let measured = Mat3::from_columns(col(r), col(g), col(b));
                 let (Some(model), Some(first)) = (self.hdr_model.clone(), self.first) else {
@@ -927,10 +944,7 @@ impl Flow {
                             self.report,
                             "Red + green + blue ({sum_y:.1} cd/m²) didn't add up to white ({white_y:.1} cd/m²): measuring again"
                         );
-                        let mut patches = vec![("black".to_owned(), self.nits([0.0; 3]))];
-                        patches.extend(self.reference_patches());
-                        let w = hdr::REFERENCE_WHITE;
-                        patches.push((format!("white ({w:.0} cd/m²)"), self.nits([w; 3])));
+                        let patches = self.hdr_check_patches(model);
                         return Ok(Some(Batch { title: "Measuring the colors again", patches, settle_first: PROFILE_SETTLE, wait_for: None }));
                     }
                     return Err(format!(
@@ -944,7 +958,14 @@ impl Flow {
                 let _ = writeln!(self.report, "Matrix after pass 1:\n{}\nRefined:\n{}", fmt_mat(first), fmt_mat(&refined));
                 check_refinement(first, &refined)?;
                 let refined = self.balance_white(model, &refined, [col(r), col(g), col(b)], col(white));
-                let profile = self.hdr_calibrated(model, &refined, format!("colorprobe HDR calibration {}", timestamp()));
+                let grays: Vec<(f64, Xyz)> = model.tracked_levels().zip(grays.iter().copied()).collect();
+                if grays.len() < model.tracked_levels().count() {
+                    return Err("missing readings".into());
+                }
+                let gray = model.gray_correction(first, *white, &grays).ok_or("could not make sense of the grays")?;
+                let levels = grays.iter().map(|&(n, _)| (format!("{n} cd/m²"), HdrModel::gray_codes(first, n)));
+                self.report.push_str(&gray_correction_report(&gray, levels));
+                let profile = self.hdr_calibrated(model, &refined, &gray, format!("colorprobe HDR calibration {}", timestamp()));
                 let name = self.final_name.clone();
                 self.install_as_default(&name, &profile)?;
                 self.phase = Phase::After;
@@ -966,8 +987,8 @@ impl Flow {
                 let after = accuracy::evaluate(TestSpace::Srgb8, &readings[..n], None);
                 let grays: Vec<(f64, Xyz)> = hdr::LADDER.iter().copied().zip(readings[n..n + n_ladder].iter().copied()).collect();
                 let colors = &readings[n + n_ladder..n + n_ladder + 3];
-                self.finish_hdr(&after, &grays, colors);
                 self.tone = Some(ToneCurve::hdr(&grays));
+                self.finish_hdr(&after, &grays, colors);
                 self.after = Some(after);
                 Ok(None)
             }
@@ -1026,14 +1047,14 @@ impl Flow {
         }
     }
 
-    fn hdr_calibrated(&self, model: &HdrModel, matrix: &Mat3, description: String) -> DisplayProfile {
+    fn hdr_calibrated(&self, model: &HdrModel, matrix: &Mat3, gray: &GrayCorrection, description: String) -> DisplayProfile {
         hdr::hdr_profile(
             description,
             model.primaries,
             model.black.y,
             model.peak,
             matrix,
-            model.lookup_tables(cal::LUT_SIZE),
+            model.lookup_tables(gray, cal::LUT_SIZE),
             &format!("'Scale':'{:.3}','TracksTo':'{:.0}'", model.scale, model.track_max),
         )
     }
@@ -1058,6 +1079,7 @@ impl Flow {
                 duv
             );
         }
+        self.report_gray_tint();
         let _ = writeln!(self.report, "== Colors at {:.0} cd/m² white (scRGB) ==", hdr::REFERENCE_WHITE);
         let targets = [Xy::new(0.64, 0.33), Xy::new(0.30, 0.60), Xy::new(0.15, 0.06)];
         let target_y = [0.2126, 0.7152, 0.0722];
@@ -1317,13 +1339,14 @@ fn white_start_batch(wait: ProfileWait) -> Batch {
     }
 }
 
-/// What the gray correction does, at a few levels.
-fn gray_correction_report(gray: &GrayCorrection) -> String {
+/// What the gray correction does at some levels: their names, and the signal
+/// each channel gets there.
+fn gray_correction_report(gray: &GrayCorrection, levels: impl Iterator<Item = (String, [f64; 3])>) -> String {
     let mut s = String::from("Gray correction (each channel's light, changed by):\n");
-    let _ = writeln!(s, "  {:<6} {:>7} {:>7} {:>7}", "level", "red", "green", "blue");
-    for code in REFINE_GRAYS.iter().step_by(2) {
-        let [r, g, b] = std::array::from_fn(|c| (gray.factor(c, f64::from(*code) / 255.0) - 1.0) * 100.0);
-        let _ = writeln!(s, "  {code:<6} {r:>+6.1}% {g:>+6.1}% {b:>+6.1}%");
+    let _ = writeln!(s, "  {:<12} {:>7} {:>7} {:>7}", "level", "red", "green", "blue");
+    for (level, codes) in levels {
+        let [r, g, b] = std::array::from_fn(|c| (gray.factor(c, codes[c]) - 1.0) * 100.0);
+        let _ = writeln!(s, "  {level:<12} {r:>+6.1}% {g:>+6.1}% {b:>+6.1}%");
     }
     s
 }

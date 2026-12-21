@@ -334,9 +334,26 @@ pub fn balance_target(model: &NativeModel, target: &Mat3, sum: Xyz, white: Xyz) 
 /// [`balance_target`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct GrayCorrection {
+    /// One curve per channel, starting at signal 0.
+    channels: [FactorCurve; 3],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct FactorCurve {
     codes: Vec<f64>,
-    factors: [Vec<f64>; 3],
-    slopes: [Vec<f64>; 3],
+    factors: Vec<f64>,
+    slopes: Vec<f64>,
+}
+
+/// One gray as measured, split into the display's channels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GrayShares {
+    /// The encoded signal each channel's table gets.
+    pub codes: [f64; 3],
+    pub wanted: [f64; 3],
+    pub got: [f64; 3],
+    /// Its light above black, cd/m².
+    pub light: f64,
 }
 
 impl GrayCorrection {
@@ -348,7 +365,9 @@ impl GrayCorrection {
 
     /// Leaves everything as it is.
     pub fn none() -> GrayCorrection {
-        GrayCorrection { codes: vec![0.0, 1.0], factors: [(); 3].map(|()| vec![1.0; 2]), slopes: [(); 3].map(|()| vec![0.0; 2]) }
+        GrayCorrection {
+            channels: [(); 3].map(|()| FactorCurve { codes: vec![0.0, 1.0], factors: vec![1.0; 2], slopes: vec![0.0; 2] }),
+        }
     }
 
     /// From grays measured through tables without a correction. They should
@@ -358,34 +377,56 @@ impl GrayCorrection {
         let to_channels = model.matrix().inverse()?;
         let shares = |xyz: Xyz| to_channels.apply(sub(xyz, model.black).to_array());
         let full = shares(white);
-        let mut points: Vec<(f64, [f64; 3])> = Vec::new();
-        for gray in grays.iter().filter(|g| g.code > 0.0 && g.code < 1.0) {
-            let got = shares(gray.xyz);
-            let trust = (gray.xyz.y - model.black.y).max(0.0);
-            let trust = trust / (trust + Self::DIM);
-            let factors = std::array::from_fn(|c| {
-                let ratio = full[c] * tone.decode(gray.code) / got[c];
-                // Too dark to tell the channel from black.
-                let ratio = if got[c] > 0.0 && ratio.is_finite() { ratio } else { 1.0 };
-                1.0 + (ratio - 1.0).clamp(-Self::LIMIT, Self::LIMIT) * trust
-            });
-            points.push((gray.code, factors));
-        }
-        if points.is_empty() || full.iter().any(|f| !f.is_finite() || *f <= 0.0) {
+        if full.iter().any(|f| !f.is_finite() || *f <= 0.0) {
             return None;
         }
-        points.extend([(0.0, [1.0; 3]), (1.0, [1.0; 3])]);
-        points.sort_by(|a, b| a.0.total_cmp(&b.0));
-        points.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
-        let codes: Vec<f64> = points.iter().map(|p| p.0).collect();
-        let factors: [Vec<f64>; 3] = std::array::from_fn(|c| points.iter().map(|p| p.1[c]).collect());
-        let slopes = std::array::from_fn(|c| pchip_slopes(&codes, &factors[c]));
-        Some(GrayCorrection { codes, factors, slopes })
+        let mut points: Vec<GrayShares> = grays
+            .iter()
+            .filter(|g| g.code > 0.0 && g.code < 1.0)
+            .map(|gray| GrayShares {
+                codes: [gray.code; 3],
+                wanted: full.map(|f| f * tone.decode(gray.code)),
+                got: shares(gray.xyz),
+                light: gray.xyz.y - model.black.y,
+            })
+            .collect();
+        if points.is_empty() {
+            return None;
+        }
+        // White stays as it is.
+        points.push(GrayShares { codes: [1.0; 3], wanted: full, got: full, light: white.y });
+        Some(GrayCorrection::from_shares(&points))
+    }
+
+    /// From any grays. Signals above the brightest one get the same
+    /// correction as that one.
+    pub fn from_shares(grays: &[GrayShares]) -> GrayCorrection {
+        let channels = std::array::from_fn(|c| {
+            let mut points = vec![(0.0, 1.0)];
+            for gray in grays {
+                let light = gray.light.max(0.0);
+                let trust = light / (light + Self::DIM);
+                let ratio = gray.wanted[c] / gray.got[c];
+                // Too dark to tell the channel from black.
+                let ratio = if gray.got[c] > 0.0 && ratio.is_finite() { ratio } else { 1.0 };
+                points.push((gray.codes[c], 1.0 + (ratio - 1.0).clamp(-Self::LIMIT, Self::LIMIT) * trust));
+            }
+            points.sort_by(|a, b| a.0.total_cmp(&b.0));
+            points.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
+            if points.len() < 2 {
+                points.push((1.0, 1.0));
+            }
+            let (codes, factors): (Vec<f64>, Vec<f64>) = points.into_iter().unzip();
+            let slopes = pchip_slopes(&codes, &factors);
+            FactorCurve { codes, factors, slopes }
+        });
+        GrayCorrection { channels }
     }
 
     /// What to multiply a channel's light by at encoded signal `code`.
     pub fn factor(&self, channel: usize, code: f64) -> f64 {
-        pchip(&self.codes, &self.factors[channel], &self.slopes[channel], code.clamp(0.0, 1.0))
+        let FactorCurve { codes, factors, slopes } = &self.channels[channel];
+        pchip(codes, factors, slopes, code.clamp(0.0, codes[codes.len() - 1]))
     }
 }
 

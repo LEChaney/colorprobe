@@ -5,6 +5,7 @@
 //! * [`probe_tab`], [`check_tab`], [`ambient_tab`], [`sensor_tab`], [`learn_tab`] — one module per tab.
 //! * [`diagram`] — the chromaticity diagram widget.
 //! * [`tone_chart`] — the tone curve chart widget.
+//! * [`tint_chart`] — the gray tint (RGB balance) chart widget.
 //! * [`patch`] — controls the solid-color patch window from the app.
 //! * [`patch_window`] — the patch window process itself (8-bit or scRGB output).
 //! * [`patch_protocol`] — the text messages between the two.
@@ -23,6 +24,7 @@ pub mod screenshot;
 pub mod sensor_tab;
 pub mod space_scene;
 pub mod spaces_tab;
+pub mod tint_chart;
 pub mod tone_chart;
 pub mod web_tab;
 pub mod worker;

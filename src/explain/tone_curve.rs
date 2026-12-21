@@ -37,6 +37,8 @@ pub struct TonePoint {
     /// Light, as a fraction of white or in cd/m².
     pub target: f64,
     pub measured: f64,
+    /// The whole reading, in cd/m².
+    pub xyz: Xyz,
 }
 
 impl TonePoint {
@@ -59,23 +61,25 @@ impl ToneCurve {
         let white = grays.last().map(|(_, w)| w.y).filter(|y| *y > 0.0)?;
         let points = grays
             .iter()
-            .map(|&(v, xyz)| TonePoint { asked: v, target: target.decode(v), measured: xyz.y / white })
+            .map(|&(v, xyz)| TonePoint { asked: v, target: target.decode(v), measured: xyz.y / white, xyz })
             .collect();
         Some(ToneCurve { kind: Kind::Sdr(target), points })
     }
 
     /// From (requested cd/m², reading) pairs.
     pub fn hdr(grays: &[(f64, Xyz)]) -> ToneCurve {
-        let points = grays.iter().map(|&(n, xyz)| TonePoint { asked: n, target: n, measured: xyz.y }).collect();
+        let points = grays.iter().map(|&(n, xyz)| TonePoint { asked: n, target: n, measured: xyz.y, xyz }).collect();
         ToneCurve { kind: Kind::Hdr, points }
     }
 
     /// The few grays of an sRGB accuracy test. In HDR mode this shows how
     /// Windows places ordinary apps.
     pub fn from_srgb_test(result: &SpaceResult) -> Option<ToneCurve> {
-        if result.space != TestSpace::Srgb8 {
-            return None;
-        }
+        (result.space == TestSpace::Srgb8).then(|| ToneCurve::from_test_grays(result)).flatten()
+    }
+
+    /// The grays of an accuracy test in any space, against the sRGB curve.
+    pub fn from_test_grays(result: &SpaceResult) -> Option<ToneCurve> {
         let mut grays: Vec<TonePoint> = result
             .patches
             .iter()
@@ -84,6 +88,7 @@ impl ToneCurve {
                 asked: TransferFunction::Srgb.encode(p.target_y),
                 target: p.target_y,
                 measured: p.measured_y,
+                xyz: p.measured,
             })
             .collect();
         grays.sort_by(|a, b| a.asked.total_cmp(&b.asked));

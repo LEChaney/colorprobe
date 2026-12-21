@@ -6,19 +6,19 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, RichText, Sense, Shape,
 use crate::explain::tone_curve::{Kind, ToneCurve, TonePoint};
 
 /// Space for the axis numbers.
-const LEFT: f32 = 46.0;
-const BOTTOM: f32 = 18.0;
+pub(super) const LEFT: f32 = 46.0;
+pub(super) const BOTTOM: f32 = 18.0;
 /// Space above each plot for its title.
-const TITLE: f32 = 18.0;
+pub(super) const TITLE: f32 = 18.0;
 /// Space between the two plots, title included.
 const GAP: f32 = 30.0;
 const DEVIATION_HEIGHT: f32 = 110.0;
-const MAX_WIDTH: f32 = 560.0;
+pub(super) const MAX_WIDTH: f32 = 560.0;
 const DOT: f32 = 4.0;
 
 /// Maps one quantity to a screen axis.
 #[derive(Clone, Copy)]
-struct Axis {
+pub(super) struct Axis {
     min: f64,
     max: f64,
     log: bool,
@@ -27,7 +27,7 @@ struct Axis {
 }
 
 impl Axis {
-    fn at(&self, v: f64) -> f32 {
+    pub(super) fn at(&self, v: f64) -> f32 {
         let t = if self.log {
             (v.max(1e-9) / self.min).ln() / (self.max / self.min).ln()
         } else {
@@ -42,20 +42,30 @@ impl Axis {
     }
 }
 
-struct Style {
-    text: Color32,
-    weak: Color32,
+pub(super) struct Style {
+    pub(super) text: Color32,
+    pub(super) weak: Color32,
     dot: Color32,
     background: Color32,
-    font: FontId,
+    pub(super) font: FontId,
 }
 
 impl Style {
+    pub(super) fn new(ui: &Ui) -> Style {
+        Style {
+            text: ui.visuals().text_color(),
+            weak: ui.visuals().weak_text_color(),
+            dot: if ui.visuals().dark_mode { Color32::from_rgb(57, 135, 229) } else { Color32::from_rgb(42, 120, 214) },
+            background: ui.visuals().panel_fill,
+            font: FontId::proportional(11.0),
+        }
+    }
+
     fn grid(&self) -> Stroke {
         Stroke::new(0.5, self.weak.gamma_multiply(0.4))
     }
 
-    fn target(&self) -> Stroke {
+    pub(super) fn target(&self) -> Stroke {
         Stroke::new(2.0, self.weak)
     }
 
@@ -66,13 +76,7 @@ impl Style {
 
 /// Draw the chart with its legend, verdict-free: see [`ToneCurve::summarize`].
 pub fn show(ui: &mut Ui, curve: &ToneCurve) {
-    let style = Style {
-        text: ui.visuals().text_color(),
-        weak: ui.visuals().weak_text_color(),
-        dot: if ui.visuals().dark_mode { Color32::from_rgb(57, 135, 229) } else { Color32::from_rgb(42, 120, 214) },
-        background: ui.visuals().panel_fill,
-        font: FontId::proportional(11.0),
-    };
+    let style = Style::new(ui);
     ui.label(RichText::new(curve.title()).strong());
     legend(ui, curve, &style);
 
@@ -97,11 +101,7 @@ pub fn show(ui: &mut Ui, curve: &ToneCurve) {
     draw_light(&painter, curve, main, x, &style);
     draw_deviation(&painter, curve, deviation, x, &style);
 
-    let label = match curve.kind {
-        Kind::Sdr(_) => "Signal (% of white's code)",
-        Kind::Hdr => "Light asked for (cd/m²)",
-    };
-    ui.small(label);
+    ui.small(level_name(curve.kind));
     if curve.points.iter().any(|p| (p.ratio() - 1.0).abs() > deviation_reach(&curve.points)) {
         ui.small("Hollow dots lie beyond the lower plot's range. Hover for the numbers.");
     }
@@ -119,7 +119,15 @@ pub fn show(ui: &mut Ui, curve: &ToneCurve) {
     table(ui, curve);
 }
 
-fn horizontal_axis(curve: &ToneCurve, plot: Rect) -> Axis {
+/// What the horizontal axis shows.
+pub(super) fn level_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Sdr(_) => "Signal (% of white's code)",
+        Kind::Hdr => "Light asked for (cd/m²)",
+    }
+}
+
+pub(super) fn horizontal_axis(curve: &ToneCurve, plot: Rect) -> Axis {
     let (min, max, log) = match curve.kind {
         Kind::Sdr(_) => (0.0, 1.0, false),
         Kind::Hdr => (hdr_range(curve).0, hdr_range(curve).1, true),
@@ -174,7 +182,7 @@ fn draw_light(painter: &Painter, curve: &ToneCurve, plot: Rect, x: Axis, style: 
     painter.extend(Shape::dashed_line(&line(&*curve.alternative().1), style.alternative(), 4.0, 3.0));
     painter.add(Shape::line(line(&|v| curve.target(v)), style.target()));
     for p in &curve.points {
-        dot(painter, Pos2::new(x.at(p.asked), y.at(p.measured)), false, style);
+        dot(painter, Pos2::new(x.at(p.asked), y.at(p.measured)), false, style.dot, style);
     }
 }
 
@@ -208,7 +216,7 @@ fn draw_deviation(painter: &Painter, curve: &ToneCurve, plot: Rect, x: Axis, sty
     painter.line_segment([Pos2::new(plot.left(), y.at(1.0)), Pos2::new(plot.right(), y.at(1.0))], style.target());
     for p in &curve.points {
         let beyond = (p.ratio() - 1.0).abs() > reach;
-        dot(painter, Pos2::new(x.at(p.asked), y.at(p.ratio())), beyond, style);
+        dot(painter, Pos2::new(x.at(p.asked), y.at(p.ratio())), beyond, style.dot, style);
     }
 }
 
@@ -219,30 +227,30 @@ fn deviation_reach(points: &[TonePoint]) -> f64 {
     [0.05, 0.1, 0.2, 0.5].into_iter().find(|&r| inside(r) * 5 >= points.len() * 4).unwrap_or(1.0)
 }
 
-fn heading(painter: &Painter, plot: Rect, text: &str, style: &Style) {
+pub(super) fn heading(painter: &Painter, plot: Rect, text: &str, style: &Style) {
     painter.text(plot.left_top() - Vec2::new(0.0, 3.0), Align2::LEFT_BOTTOM, text, style.font.clone(), style.text);
 }
 
-fn vertical_grid(painter: &Painter, kind: Kind, plot: Rect, x: Axis, style: &Style) {
+pub(super) fn vertical_grid(painter: &Painter, kind: Kind, plot: Rect, x: Axis, style: &Style) {
     for v in ticks(kind, x) {
         painter.line_segment([Pos2::new(x.at(v), plot.top()), Pos2::new(x.at(v), plot.bottom())], style.grid());
     }
 }
 
-fn horizontal_line(painter: &Painter, plot: Rect, y: f32, label: &str, style: &Style) {
+pub(super) fn horizontal_line(painter: &Painter, plot: Rect, y: f32, label: &str, style: &Style) {
     painter.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], style.grid());
     painter.text(Pos2::new(plot.left() - 4.0, y), Align2::RIGHT_CENTER, label, style.font.clone(), style.weak);
 }
 
-fn dot(painter: &Painter, pos: Pos2, hollow: bool, style: &Style) {
+pub(super) fn dot(painter: &Painter, pos: Pos2, hollow: bool, color: Color32, style: &Style) {
     if hollow {
-        painter.circle(pos, DOT, style.background, Stroke::new(1.5, style.dot));
+        painter.circle(pos, DOT, style.background, Stroke::new(1.5, color));
     } else {
-        painter.circle(pos, DOT, style.dot, Stroke::new(1.0, style.background));
+        painter.circle(pos, DOT, color, Stroke::new(1.0, style.background));
     }
 }
 
-fn ticks(kind: Kind, axis: Axis) -> Vec<f64> {
+pub(super) fn ticks(kind: Kind, axis: Axis) -> Vec<f64> {
     match kind {
         Kind::Sdr(_) => vec![0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
         Kind::Hdr => [0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0]
@@ -252,7 +260,7 @@ fn ticks(kind: Kind, axis: Axis) -> Vec<f64> {
     }
 }
 
-fn tick_label(kind: Kind, v: f64) -> String {
+pub(super) fn tick_label(kind: Kind, v: f64) -> String {
     match kind {
         Kind::Sdr(_) => format!("{:.0}%", v * 100.0),
         Kind::Hdr => format!("{v}"),
@@ -298,6 +306,7 @@ fn table(ui: &mut Ui, curve: &ToneCurve) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::xyz::Xyz;
 
     #[test]
     fn log_axis_places_decades_evenly() {
@@ -308,8 +317,8 @@ mod tests {
 
     #[test]
     fn a_dim_peak_does_not_flatten_the_deviation_plot() {
-        let mut points = vec![TonePoint { asked: 1.0, target: 1.0, measured: 0.97 }; 9];
-        points.push(TonePoint { asked: 1000.0, target: 1000.0, measured: 600.0 });
+        let mut points = vec![TonePoint { asked: 1.0, target: 1.0, measured: 0.97, xyz: Xyz::default() }; 9];
+        points.push(TonePoint { asked: 1000.0, target: 1000.0, measured: 600.0, xyz: Xyz::default() });
         assert_eq!(deviation_reach(&points), 0.05);
     }
 }

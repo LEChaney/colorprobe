@@ -13,11 +13,12 @@ use crate::color::xyz::{Xy, Xyz};
 use crate::explain::color_source::{self, DisplaySources};
 use crate::explain::accuracy::{self, PatchResult, SpaceResult, TestSpace};
 use crate::explain::display_check;
+use crate::explain::gray_tint::{EASY_TO_SEE, GrayTint, HARD_TO_SEE};
 use crate::explain::tone_curve::{Kind, ToneCurve};
 
 use super::app::App;
 use super::diagram::{self, DiagramContent, Marker};
-use super::tone_chart;
+use super::{tint_chart, tone_chart};
 use crate::color::white_balance::{Advice, WhiteBalance};
 use super::probe_tab::{acm_toggle, insight_list};
 
@@ -665,12 +666,29 @@ fn tone_section(app: &App, ui: &mut Ui) {
             insight_list(col, &[curve.summarize()]);
         }
     });
+
+    ui.add_space(8.0);
+    ui.separator();
+    ui.heading("Gray tint: is each gray neutral?");
+    ui.label(
+        "A gray can have the right brightness and still look yellow, blue or pink. Where the three lines meet at \
+         100%, it is neutral. A line above the others means the gray leans to that color, and one below means it \
+         leans to the opposite: too little blue looks yellow, too little green magenta, too little red cyan.",
+    );
+    ui.columns(2, |cols| {
+        for (curve, col) in curves.iter().zip(cols.iter_mut()) {
+            if let Some(tint) = GrayTint::new(curve) {
+                tint_chart::show(col, curve, &tint);
+                insight_list(col, &[tint.summarize()]);
+            }
+        }
+    });
 }
 
 /// One row per space: average and worst ΔE.
 fn overview_table(app: &App, ui: &mut Ui) {
     egui::Grid::new("accuracy_overview").striped(true).show(ui, |ui| {
-        for h in ["Space", "Average ΔE₀₀", "White-adapted", "Worst", "Beyond panel"] {
+        for h in ["Space", "Average ΔE₀₀", "White-adapted", "Worst", "Most tinted gray", "Beyond panel"] {
             ui.strong(h);
         }
         ui.end_row();
@@ -682,10 +700,27 @@ fn overview_table(app: &App, ui: &mut Ui) {
             ui.label(RichText::new(format!("{mean:.2} ({})", accuracy::grade(mean))).color(de_color(mean)));
             ui.label(RichText::new(format!("{adapted:.2} ({})", accuracy::grade(adapted))).color(de_color(adapted)));
             ui.label(worst.map_or("—".into(), |w| format!("{} {:.2}", w.patch.name, w.delta_e)));
+            tint_cell(r, ui);
             ui.label(format!("{}", r.patches.len() - ok.len()));
             ui.end_row();
         }
     });
+}
+
+fn tint_cell(result: &SpaceResult, ui: &mut Ui) {
+    let Some(tint) = GrayTint::from_test(result) else {
+        ui.label("—");
+        return;
+    };
+    let worst = tint.most_tinted();
+    let color = if worst.from_d65 <= HARD_TO_SEE {
+        Color32::from_rgb(40, 160, 60)
+    } else if worst.from_d65 < EASY_TO_SEE {
+        Color32::from_rgb(220, 140, 0)
+    } else {
+        Color32::from_rgb(220, 60, 40)
+    };
+    ui.label(RichText::new(format!("{} {} (Δu′v′ {:.4})", tint.level(worst), worst.name(), worst.from_d65)).color(color));
 }
 
 fn de_color(delta_e: f64) -> Color32 {

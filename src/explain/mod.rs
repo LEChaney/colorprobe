@@ -12,6 +12,7 @@ pub mod accuracy;
 pub mod ambient;
 pub mod color_source;
 pub mod display_check;
+pub mod gray_tint;
 pub mod reading;
 pub mod spaces;
 pub mod tone_curve;

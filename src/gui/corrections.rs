@@ -160,6 +160,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if app.corrections.rows < total && ui.small_button("Show more").clicked() {
                 app.corrections.rows += PAGE * 2;
             }
+            if app.corrections.rows > PAGE && total > PAGE && ui.small_button("Show less").clicked() {
+                app.corrections.rows = PAGE;
+            }
         });
     });
 }

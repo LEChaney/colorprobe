@@ -191,7 +191,7 @@ fn white_adjustment(app: &mut App, ui: &mut Ui) {
     let (built_in, instructions) = (flow.built_in(), flow.adjustment_steps());
     let good = Color32::from_rgb(40, 160, 60);
     let work = Color32::from_rgb(230, 160, 40);
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    let panel = egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.heading("Adjust white and brightness on the display");
         for (i, step) in instructions.iter().enumerate() {
             ui.label(format!("{}. {step}", i + 1));
@@ -233,6 +233,9 @@ fn white_adjustment(app: &mut App, ui: &mut Ui) {
             "Don't change the monitor's settings after this: the profile only fits the settings it was made with."
         });
     });
+    if std::mem::take(&mut app.show_white_adjustment) {
+        panel.response.scroll_to_me(Some(egui::Align::TOP));
+    }
 }
 
 /// How much too strong each color channel is.

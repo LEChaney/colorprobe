@@ -188,6 +188,10 @@ pub struct App {
     pub accuracy_from_calibration: bool,
     /// Scroll to the accuracy results in the next frame.
     pub show_accuracy: bool,
+    /// Scroll to the white adjustment panel in the next frame.
+    pub show_white_adjustment: bool,
+    /// The white adjustment was waiting for the user in the last frame.
+    white_adjustment_waiting: bool,
     /// Report of the last Windows HDR ladder.
     pub hdr_ladder_report: Option<String>,
     /// The MHC2 calibration in progress, if any.
@@ -281,6 +285,8 @@ impl App {
             last_accuracy_gamut: None,
             accuracy_from_calibration: false,
             show_accuracy: false,
+            show_white_adjustment: false,
+            white_adjustment_waiting: false,
             hdr_ladder_report: None,
             display_cal: None,
             cal_targets: Targets { white: WhiteTarget::D65, tone: TransferFunction::Gamma(2.2) },
@@ -1086,6 +1092,49 @@ Cancelled: the previous profile is the default again.", flow.report());
 
     // ----- layout --------------------------------------------------------
 
+    /// A running check or calibration, so its progress shows on every tab and
+    /// without scrolling. When it waits for the user, says so loudly.
+    fn run_status(&mut self, ui: &mut egui::Ui) {
+        let waiting = self.display_cal.as_ref().is_some_and(|f| f.white_balance().is_some());
+        if waiting && !self.white_adjustment_waiting {
+            // It has just started waiting: show it, and flash the taskbar.
+            self.tab = Tab::DisplayCheck;
+            self.show_white_adjustment = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        self.white_adjustment_waiting = waiting;
+        if waiting {
+            let text = RichText::new("⚠ Waiting for you: adjust white, then press Done")
+                .strong()
+                .color(Color32::BLACK);
+            if ui.add(egui::Button::new(text).fill(Color32::from_rgb(240, 170, 40))).clicked() {
+                self.tab = Tab::DisplayCheck;
+                self.show_white_adjustment = true;
+            }
+            ui.separator();
+            return;
+        }
+        let Some(run) = self.check.as_ref() else {
+            if self.display_cal.is_some() {
+                ui.spinner();
+                ui.label("Calibrating…");
+                ui.separator();
+            }
+            return;
+        };
+        let total = run.steps.len().max(1);
+        let what = if self.display_cal.is_some() { "Calibrating" } else { "Measuring" };
+        let name = run.steps.get(run.step).map_or("", |s| s.0.as_str());
+        ui.spinner();
+        ui.add(egui::ProgressBar::new(run.step as f32 / total as f32).desired_width(120.0));
+        let label = ui.label(format!("{what}: {} of {total}", (run.step + 1).min(total)));
+        label.on_hover_text(name.to_owned());
+        if ui.small_button("Cancel").clicked() {
+            self.cancel_display_check();
+        }
+        ui.separator();
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.heading("colorprobe");
@@ -1104,6 +1153,7 @@ Cancelled: the previous profile is the default again.", flow.report());
             ui.separator();
             self.device_status(ui);
             ui.separator();
+            self.run_status(ui);
             if ui.button("Save screenshot").on_hover_text("Save this window as a PNG").clicked()
                 && let Some(path) = rfd::FileDialog::new()
                     .add_filter("PNG image", &["png"])

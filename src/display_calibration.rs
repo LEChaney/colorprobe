@@ -49,6 +49,8 @@ const LEVELS: [u8; 19] = [8, 16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 144, 160,
 const CHECK_GRAY: u8 = 128;
 /// Time for Windows to load a newly associated profile.
 pub const PROFILE_SETTLE: Duration = Duration::from_secs(4);
+/// Time for the screen to go from SDR white to the HDR gray while adjusting.
+const HDR_GRAY_SETTLE: Duration = Duration::from_millis(1500);
 /// Time for the monitor to settle after the last slider change.
 const WHITE_SETTLE: Duration = Duration::from_secs(3);
 /// Give up if Windows hasn't loaded a new profile after this long.
@@ -848,7 +850,9 @@ impl Flow {
         Batch {
             title: "Adjust white and brightness on the display",
             patches: self.hdr_adjust_patches(),
-            settle_first: Duration::ZERO,
+            // The previous reading was SDR white, often several times
+            // brighter: let the screen and its backlight dim to the gray.
+            settle_first: HDR_GRAY_SETTLE,
             wait_for: None,
         }
     }

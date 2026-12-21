@@ -554,6 +554,8 @@ Cancelled: the previous profile is the default again.", flow.report());
 
     fn start_run(&mut self, kind: RunKind, steps: Vec<(String, PatchColor)>, settle: Duration, mode: Option<ColorMode>) {
         self.patch.open = true;
+        // Whatever the run asks for, never measure a new color before it is shown.
+        let settle = if self.patch.color == steps[0].1 { settle } else { settle.max(PATCH_SETTLE) };
         self.patch.color = steps[0].1;
         self.check = Some(CheckRun {
             kind,
@@ -863,7 +865,7 @@ Cancelled: the previous profile is the default again.", flow.report());
         run.waiting = false;
         if run.step < run.steps.len() {
             self.patch.color = run.steps[run.step].1;
-            run.measure_after = Instant::now() + Duration::from_millis(800);
+            run.measure_after = Instant::now() + PATCH_SETTLE;
             return;
         }
         if matches!(run.kind, RunKind::Calibrate) {
@@ -1136,6 +1138,9 @@ Cancelled: the previous profile is the default again.", flow.report());
         }
     }
 }
+
+/// Time for the screen to settle after a color change.
+const PATCH_SETTLE: Duration = Duration::from_millis(800);
 
 /// Keep the report of a calibration that didn't finish, to find out why
 /// later. Not being able to save it is no reason to bother the user.

@@ -38,7 +38,8 @@ Display Pro HL on Windows 11.
   how each file's spectra would split. **Get more corrections** adds the
   thousands users have shared in DisplayCAL's online database. Since their
   technology labels are often wrong, colorprobe reads each file's backlight
-  from its spectra, counts the backlights of the 50 closest, and suggests a
+  from its spectra, counts the backlights of the 50 closest (one file per
+  display model), and suggests a
   correction of the likely kind: one made for the display's model, else the
   lab-measured family file if it agrees about white with the closest ones.
   Files whose reds are all less pure than the display's are flagged, and each

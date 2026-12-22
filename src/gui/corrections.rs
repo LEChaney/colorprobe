@@ -135,7 +135,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         summary(&ranking, ui);
         if ranking.fallback {
-            ui.label("The closest corrections disagree about this display's white, so this is just the closest correction file on this computer. If the display has modes that imitate sRGB or another space, measure it in its native or widest mode: imitated colors hide the backlight's own.");
+            ui.label("The closest corrections disagree about this display's white, so this is the closest correction file on this computer of the most common kind among them. If the display has modes that imitate sRGB or another space, measure it in its native or widest mode: imitated colors hide the backlight's own.");
         }
         if let Some(i) = ranking.recommended {
             let best = &ranking.candidates[i];
@@ -203,9 +203,14 @@ fn summary(ranking: &Ranking, ui: &mut Ui) {
         return;
     }
     ui.label(format!(
-        "Backlight of the {} closest that can make this display's red, read from their spectra: {}. A guide only: close matches can come from different kinds.",
+        "Backlight of the {} closest that can make this display's red, one per display model, read from their spectra: {}.{}",
         ranking.voters(),
-        votes.join(", ")
+        votes.join(", "),
+        if ranking.close_call() {
+            " A close call: the closest matches come from different kinds, so check the display's specifications or a review too."
+        } else {
+            " A guide only: close matches can come from different kinds."
+        }
     ));
 }
 
@@ -219,8 +224,8 @@ fn reason(ranking: &Ranking, best: &Candidate) -> String {
     };
     let spread = ranking.white_spread().map_or(String::new(), |s| format!(" (they typically differ by Δu′v′ {s:.4})"));
     format!(
-        "{why}, and it reads this display's white like the {} closest corrections do{spread}. Up to 0.002 is hard to see.",
-        ranking.candidates.len().min(20)
+        "{why}{kind}, and it reads this display's white like the closest corrections do{spread}. Up to 0.002 is hard to see.",
+        kind = best.backlight.filter(|b| ranking.votes.first().is_some_and(|v| v.0 == *b)).map_or(String::new(), |b| format!(", of the most common kind among the closest ({})", b.name()))
     )
 }
 

@@ -42,7 +42,8 @@ Display Pro HL on Windows 11.
   display model), and suggests a
   correction of the likely kind: one made for the display's model, else the
   lab-measured family file if it agrees about white with the closest ones.
-  Files whose reds are all less pure than the display's are flagged, and each
+  With only the files on this computer, it suggests the closest match.
+  Files whose reds are all much less pure than the display's are flagged, and each
   row shows how far white would move with it. The Sensor tab plots the
   spectra inside any CCSS file.
 * **See where Windows gets each display's colors.** The Display check's third

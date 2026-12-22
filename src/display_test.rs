@@ -418,7 +418,9 @@ fn print_ccss_ranking(session: &Session, check: &DisplayCheck, runner_model: Opt
     }
     println!("== Which correction fits? (sensor fingerprint of the primaries; lower is closer) ==");
     let votes: Vec<String> = ranking.votes.iter().map(|(b, n)| format!("{n} {}", b.name())).collect();
-    println!("  Backlight of the {} closest that can make this red: {}", ranking.voters(), votes.join(", "));
+    if !votes.is_empty() {
+        println!("  Backlight of the {} closest that can make this red: {}", ranking.voters(), votes.join(", "));
+    }
     match ranking.recommended {
         Some(i) if ranking.fallback => println!(
             "  Suggested: {} (the closest file on this computer of the most common kind: the closest corrections disagree about white, so measure in the display's native or widest mode)",

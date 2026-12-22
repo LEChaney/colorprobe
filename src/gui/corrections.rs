@@ -215,6 +215,14 @@ fn summary(ranking: &Ranking, ui: &mut Ui) {
 }
 
 fn reason(ranking: &Ranking, best: &Candidate) -> String {
+    if ranking.votes.is_empty() {
+        let why = if best.same_model {
+            "It was measured on a display of this model."
+        } else {
+            "It's the closest match among the files on this computer."
+        };
+        return format!("{why} That's only a few files: get or include the online corrections for a more reliable suggestion.");
+    }
     let why = if best.same_model {
         "It was measured on a display of this model"
     } else if best.is_family {
@@ -247,7 +255,7 @@ fn table(app: &App, ranking: &Ranking, ui: &mut Ui) -> Option<Origin> {
             }
             let mut notes = Vec::new();
             if c.red_out_of_reach {
-                notes.push("Can't make this display's red: its reds are all less pure. A different kind of display.");
+                notes.push("This display's red is much purer than any in this file, so it's probably a different kind of display.");
             }
             if c.same_model {
                 notes.push("Made for a display of this model.");

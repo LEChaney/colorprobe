@@ -139,7 +139,8 @@ impl Fingerprint {
 pub struct Ranking {
     /// Closest first.
     pub candidates: Vec<Candidate>,
-    /// Backlights of the closest candidates, most common first.
+    /// Backlights of the closest candidates, most common first. Empty if
+    /// only files on this computer were compared: too few to vote.
     pub votes: Vec<(Backlight, usize)>,
     /// Position in `candidates` of the one to use.
     pub recommended: Option<usize>,
@@ -157,8 +158,10 @@ const SAME_WHITE: f64 = 0.002;
 /// Above this typical disagreement about white, nothing is suggested.
 const WHITE_SPREAD: f64 = 0.002;
 /// Reds this much purer than a file's own are out of its reach. The margin
-/// covers differences between units of the same kind of display.
-const RED_MARGIN: f64 = 1.25;
+/// covers differences between displays of the same kind: against the PFS
+/// family file, 1% of the online database's PFS displays are over 1.27, and
+/// one real display (XP-Pen Artist Pro 24) read 1.30.
+const RED_MARGIN: f64 = 1.4;
 
 /// Compares corrections with one display.
 pub struct Matcher<'a> {
@@ -229,8 +232,10 @@ impl Ranking {
         for c in &mut candidates {
             c.first_of_model = seen.insert(c.model_key.clone());
         }
-        let mut ranking = Ranking { votes: votes(&candidates), candidates, recommended: None, fallback: false };
-        ranking.recommended = ranking.recommend();
+        let online = candidates.iter().any(|c| matches!(c.origin, Origin::Database(_)));
+        let votes = if online { votes(&candidates) } else { Vec::new() };
+        let mut ranking = Ranking { votes, candidates, recommended: None, fallback: false };
+        ranking.recommended = if online { ranking.recommend() } else { ranking.closest_match() };
         if ranking.recommended.is_none() {
             ranking.recommended = ranking.closest_file();
             ranking.fallback = ranking.recommended.is_some();
@@ -242,7 +247,16 @@ impl Ranking {
         ranking
     }
 
-    /// The candidate to use. What matters in the end is how a correction
+    /// The candidate to use when only files on this computer were compared.
+    /// They are a handful, most of them of other kinds, so their votes and
+    /// their average white say little: the closest match is the better guess
+    /// (tested on the online database's displays).
+    fn closest_match(&self) -> Option<usize> {
+        let first = |wanted: &dyn Fn(&Candidate) -> bool| self.candidates.iter().position(|c| !c.red_out_of_reach && wanted(c));
+        first(&|c| c.same_model).or_else(|| first(&|_| true))
+    }
+
+    /// The candidate to use, with the online database. What matters in the end is how a correction
     /// reads white, so the closest corrections that can make the display's
     /// red decide what white is; whichever is used must agree with them.
     /// Prefers one made for this model, then of the most common backlight
@@ -437,6 +451,19 @@ mod tests {
         let disagree = list(0.002);
         assert!(disagree.fallback);
         assert_eq!(disagree.candidates[disagree.recommended.unwrap()].name, "file");
+    }
+
+    #[test]
+    fn with_only_local_files_the_closest_wins() {
+        let file = |name: &str, kind, mean, u| Candidate { origin: Origin::File(PathBuf::from(name)), ..candidate(name, kind, mean, u) };
+        let mut list = vec![file("PFS", Backlight::Pfs, 10.7, 0.198)];
+        // Two of another kind, further away, agree with each other about white.
+        list.push(file("RG 1", Backlight::WideGamutPhosphor, 24.3, 0.2015));
+        list.push(Candidate { is_family: true, ..file("RG 2", Backlight::WideGamutPhosphor, 24.4, 0.2015) });
+        list.push(Candidate { red_out_of_reach: true, ..file("washed out", Backlight::WhiteLed, 5.0, 0.2) });
+        let r = Ranking::new(list);
+        assert!(r.votes.is_empty() && !r.fallback);
+        assert_eq!(r.candidates[r.recommended.unwrap()].name, "PFS");
     }
 
     #[test]

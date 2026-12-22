@@ -228,6 +228,10 @@ pub struct Flow {
     hdr_bare: Option<[Xyz; 3]>,
     /// The HDR primaries check has been measured a second time.
     hdr_remeasured: bool,
+    /// White and gray 128 as measured on the bare panel (black subtracted).
+    /// Some panels don't add up: their gray is brighter or darker than the
+    /// sum of their channels predicts, so the check uses these.
+    bare_gray: Option<(Xyz, Xyz)>,
     /// The graphics card curves in use before an HDR calibration. An earlier
     /// HDR calibration may have been measured with them, so they come back
     /// with it.
@@ -310,6 +314,7 @@ impl Flow {
             hdr_model: None,
             hdr_bare: None,
             hdr_remeasured: false,
+            bare_gray: None,
             ramp_before: platform::gamma_ramp(&display.device_name).filter(|_| hdr),
             dxgi: platform::dxgi_colorimetry(&display.device_name),
         };
@@ -405,6 +410,9 @@ impl Flow {
                         ramp.push(Reading { code: f64::from(level) / 255.0, xyz });
                     }
                 }
+                let n = 3 * LEVELS.len();
+                let less_black = |p: &Xyz| Xyz::new(p.x - black.x, p.y - black.y, p.z - black.z);
+                self.bare_gray = rest.get(n).zip(rest.get(n + 1)).map(|(w, g)| (less_black(w), less_black(g)));
                 let model = NativeModel::from_measurements(&NativeMeasurements { black, ramps })?;
                 self.report.push_str(&model_report(&model, self.targets));
                 let target = cal::target_matrix(&model, self.targets.white);
@@ -429,7 +437,7 @@ impl Flow {
                 let (Some(model), Some(space), Some(target)) = (&self.model, &self.space, &self.target) else {
                     return Err("calibration state lost".into());
                 };
-                if let Err(e) = check_profile_applied(model, space, self.targets.tone, Xyz::from_array(col(white)), Xyz::from_array(col(gray))) {
+                if let Err(e) = check_profile_applied(model, space, self.targets.tone, Xyz::from_array(col(white)), Xyz::from_array(col(gray)), self.bare_gray, false) {
                     if self.applied_retried {
                         return Err(format!("{e}. {}", self.diagnosis()));
                     }
@@ -511,7 +519,7 @@ impl Flow {
             Some(Xyz::new(xyz.x - model.black.x, xyz.y - model.black.y, xyz.z - model.black.z))
         };
         let (Some(white), Some(gray)) = (at(255), at(CHECK_GRAY)) else { return Ok(()) };
-        check_profile_applied(model, space, self.targets.tone, white, gray)
+        check_profile_applied(model, space, self.targets.tone, white, gray, self.bare_gray, true)
     }
 
     /// What Windows says about the display, for a failure report.
@@ -1231,6 +1239,8 @@ fn native_batch(wait: ProfileWait) -> Batch {
             patches.push((format!("{channel} {level}"), PatchColor::Untagged8(rgb)));
         }
     }
+    patches.push(("white".to_owned(), PatchColor::Untagged8([255; 3])));
+    patches.push((format!("gray {CHECK_GRAY}"), PatchColor::Untagged8([CHECK_GRAY; 3])));
     Batch { title: "Measuring the bare panel", patches, settle_first: PROFILE_SETTLE, wait_for: Some(wait) }
 }
 
@@ -1405,7 +1415,22 @@ fn applied_check_batch(wait: ProfileWait) -> Batch {
 /// Windows may make a profile the default yet not apply its curves. If white
 /// and a mid gray (black subtracted) look like the bare panel rather than the
 /// calibrated one, stop: refining from that would build on nothing.
-fn check_profile_applied(model: &NativeModel, space: &DeviceSpace, tone: TransferFunction, white: Xyz, gray: Xyz) -> Result<(), String> {
+///
+/// With `bare_measured` (white and gray as measured on the bare panel), gray is
+/// judged as a share of white, so drift in brightness doesn't matter, and
+/// against the measured bare gray rather than the one the channels predict.
+/// Pass 1 was made from the channels, so it should change gray by the
+/// factor they predict; the `refined` profile corrects gray itself, so it
+/// should reach the target.
+fn check_profile_applied(
+    model: &NativeModel,
+    space: &DeviceSpace,
+    tone: TransferFunction,
+    white: Xyz,
+    gray: Xyz,
+    bare_measured: Option<(Xyz, Xyz)>,
+    refined: bool,
+) -> Result<(), String> {
     /// A smaller change than this can't be told from measurement noise.
     const VISIBLE: f64 = 0.03;
     let code = f64::from(CHECK_GRAY) / 255.0;
@@ -1424,16 +1449,29 @@ fn check_profile_applied(model: &NativeModel, space: &DeviceSpace, tone: Transfe
     // visibly; otherwise compare white and gray as a whole.
     const VISIBLE_UV: f64 = 0.002;
     let uv_apart = |a: Xyz, b: Xyz| a.uv().zip(b.uv()).map(|(a, b)| a.distance(b));
+    let share = |w: Xyz, g: Xyz| if w.y > 0.0 { g.y / w.y } else { 0.0 };
+    let mut shares = String::new();
+    let tone_looks_bare = match bare_measured {
+        Some((bare_white, bare_gray)) => {
+            let bare_share = share(bare_white, bare_gray);
+            let predicted = share(calibrated[0], calibrated[1]);
+            let expected = if refined { predicted } else { bare_share * predicted / share(bare[0], bare[1]) };
+            let now = share(white, gray);
+            shares = format!(" As a share of white, gray 128 measured {now:.3}; on the bare panel {bare_share:.3}; expected {expected:.3}.");
+            ((expected - bare_share).abs() > VISIBLE * bare_share).then(|| (now - bare_share).abs() < (now - expected).abs())
+        }
+        None => (apart(&calibrated, &bare) > VISIBLE).then(|| apart(&measured, &bare) < apart(&measured, &calibrated)),
+    };
     let looks_bare = match (uv_apart(calibrated[0], bare[0]), uv_apart(white, bare[0]), uv_apart(white, calibrated[0])) {
         (Some(shift), Some(to_bare), Some(to_calibrated)) if shift > VISIBLE_UV => to_bare < to_calibrated,
-        _ => apart(&calibrated, &bare) > VISIBLE && apart(&measured, &bare) < apart(&measured, &calibrated),
+        _ => tone_looks_bare.unwrap_or(false),
     };
     if looks_bare {
         let show = |xyz: Xyz| xyz.xy().map_or_else(|| "?".into(), |p| format!("{:.4}, {:.4} at {:.1} cd/m²", p.x, p.y, xyz.y));
         return Err(format!(
             "Windows made the new profile the default but isn't applying its correction: white and gray \
              still look like the uncorrected panel. White measured {}; uncorrected {}; corrected {}. Gray 128 \
-             measured {:.2} cd/m²; uncorrected {:.2}; corrected {:.2}. Try again after restarting the PC. If it \
+             measured {:.2} cd/m²; uncorrected {:.2}; corrected {:.2}.{shares} Try again after restarting the PC. If it \
              happens again, this display's graphics driver probably ignores these profiles",
             show(white),
             show(bare[0]),

@@ -419,15 +419,16 @@ fn print_ccss_ranking(session: &Session, check: &DisplayCheck, runner_model: Opt
     println!("== Which correction fits? (sensor fingerprint of the primaries; lower is closer) ==");
     let votes: Vec<String> = ranking.votes.iter().map(|(b, n)| format!("{n} {}", b.name())).collect();
     if !votes.is_empty() {
-        println!("  Backlight of the {} closest that can make this red: {}", ranking.voters(), votes.join(", "));
+        println!("  Backlight of the {} closest display models: {}", ranking.voters(), votes.join(", "));
     }
-    match ranking.recommended {
-        Some(i) if ranking.fallback => println!(
-            "  Suggested: {} (the closest file on this computer of the most common kind: the closest corrections disagree about white, so measure in the display's native or widest mode)",
-            ranking.candidates[i].name
-        ),
-        Some(i) => println!("  Suggested: {}", ranking.candidates[i].name),
-        None => {}
+    if let Some(i) = ranking.recommended {
+        println!("  Suggested: {}", ranking.candidates[i].name);
+    }
+    if let Some(r) = ranking.reliability() {
+        println!(
+            "  (Tested on 1,000 other displays, suggestions like this had the right kind {:.0}% of the time; white was typically off by {:.4} Δu′v′, one in ten by over {:.4}. Measure in the monitor's native mode: an sRGB mode misleads this.)",
+            r.kind_right * 100.0, r.white_typical, r.white_worst_tenth
+        );
     }
     if database.is_empty() {
         println!("  (Run `colorprobe get-corrections` to compare with thousands more.)");
@@ -438,14 +439,11 @@ fn print_ccss_ranking(session: &Session, check: &DisplayCheck, runner_model: Opt
     for c in ranking.candidates.iter().take(shown).chain(suggested) {
         let p = c.score.per_primary;
         let mut notes = String::new();
-        if c.red_out_of_reach {
-            notes.push_str("  [can't make this red]");
-        }
         if c.same_model {
             notes.push_str("  [this model]");
         }
         println!(
-            "  {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>7}  {} — {}{notes}",
+            "  {:>6.2} {:>6.2} {:>6.2} {:>6.2} {:>7}  {} — {}{notes}",
             c.score.mean,
             p[0],
             p[1],

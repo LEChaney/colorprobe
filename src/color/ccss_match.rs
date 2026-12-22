@@ -32,18 +32,13 @@ pub fn split(hz: [f64; 3]) -> Option<SensorSplit> {
     (total > 0.0 && hz.iter().all(|v| *v >= 0.0)).then(|| hz.map(|v| v / total))
 }
 
-/// Distance between two splits, in percentage points of the total signal,
-/// with the logarithm of each fraction compared so that the small channels
-/// (green and blue for a red primary) count as much as the large one: they
-/// carry most of the information about the spectrum's shape.
+/// Distance between two splits, in percentage points of the total signal:
+/// about how much of the light lands on a different sensor. Plain fractions
+/// are compared rather than their logarithms: those let the tiny channels
+/// (blue for a red primary), which spectrometers measure poorly and which
+/// hardly affect the colors read, decide the ranking.
 pub fn split_distance(a: SensorSplit, b: SensorSplit) -> f64 {
-    let floor = 1e-4;
-    let d2: f64 = a
-        .iter()
-        .zip(b)
-        .map(|(x, y)| (x.max(floor).ln() - y.max(floor).ln()).powi(2))
-        .sum();
-    d2.sqrt() * 100.0
+    a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>().sqrt() * 100.0
 }
 
 /// How well one CCSS file matches the measured primaries.
@@ -55,14 +50,14 @@ pub struct MatchScore {
     pub mean: f64,
 }
 
-/// Score a CCSS file against measured sensor readings of the panel's native
-/// red, green and blue (raw Hz, e.g. from the display check's primaries).
-pub fn score(ccss: &Ccss, sensors: &SensorCurves, primaries_hz: [[f64; 3]; 3]) -> Option<MatchScore> {
-    let predicted: Vec<SensorSplit> = ccss
-        .spectra
-        .iter()
-        .filter_map(|s| split(sensor_response(sensors, s)))
-        .collect();
+/// How each of a file's spectra splits across the sensors.
+fn file_splits(ccss: &Ccss, sensors: &SensorCurves) -> Vec<SensorSplit> {
+    ccss.spectra.iter().filter_map(|s| split(sensor_response(sensors, s))).collect()
+}
+
+/// Score a CCSS file's splits against measured sensor readings of the panel's
+/// native red, green and blue (raw Hz, e.g. from the display check's primaries).
+fn score(predicted: &[SensorSplit], primaries_hz: [[f64; 3]; 3]) -> Option<MatchScore> {
     if predicted.is_empty() {
         return None;
     }
@@ -76,6 +71,15 @@ pub fn score(ccss: &Ccss, sensors: &SensorCurves, primaries_hz: [[f64; 3]; 3]) -
     }
     let mean = per_primary.iter().sum::<f64>() / 3.0;
     Some(MatchScore { per_primary, mean })
+}
+
+/// Do the file's spectra tell red, green and blue apart? Some uploads hold
+/// the same color three times or a mouse's LED: no use as a correction.
+fn has_three_primaries(splits: &[SensorSplit]) -> bool {
+    let purest = |channel: usize| splits.iter().max_by(|a, b| a[channel].total_cmp(&b[channel]));
+    let (Some(r), Some(g), Some(b)) = (purest(0), purest(1), purest(2)) else { return false };
+    let volume = r[0] * (g[1] * b[2] - g[2] * b[1]) - r[1] * (g[0] * b[2] - g[2] * b[0]) + r[2] * (g[0] * b[1] - g[1] * b[0]);
+    volume.abs() > MIN_VOLUME
 }
 
 /// Recover the raw sensor frequencies behind an XYZ reading, by undoing the
@@ -101,9 +105,6 @@ pub struct Candidate {
     /// The backlight its spectra show, whatever the file calls it.
     pub backlight: Option<Backlight>,
     pub score: MatchScore,
-    /// The display's red is purer than any red in this file, so its spectra
-    /// come from a different kind of display.
-    pub red_out_of_reach: bool,
     /// Measured on this display's model, going by its name.
     pub same_model: bool,
     /// A lab-measured average of several displays of one kind.
@@ -139,29 +140,49 @@ impl Fingerprint {
 pub struct Ranking {
     /// Closest first.
     pub candidates: Vec<Candidate>,
-    /// Backlights of the closest candidates, most common first. Empty if
-    /// only files on this computer were compared: too few to vote.
+    /// Backlights of the [`VOTERS`] closest display models, most common
+    /// first. Empty if only files on this computer were compared: too few to vote.
     pub votes: Vec<(Backlight, usize)>,
     /// Position in `candidates` of the one to use.
     pub recommended: Option<usize>,
-    /// The closest corrections disagree about white, so `recommended` is
-    /// only the closest of the files on this computer.
-    pub fallback: bool,
 }
 
-/// How many of the closest candidates vote on the backlight.
-const VOTERS: usize = 50;
-/// How many decide which white to trust.
-const WHITE_VOTERS: usize = 20;
-/// A family file may differ this much from their white (Δu′v′): hard to see.
-const SAME_WHITE: f64 = 0.002;
-/// Above this typical disagreement about white, nothing is suggested.
-const WHITE_SPREAD: f64 = 0.002;
-/// Reds this much purer than a file's own are out of its reach. The margin
-/// covers differences between displays of the same kind: against the PFS
-/// family file, 1% of the online database's PFS displays are over 1.27, and
-/// one real display (XP-Pen Artist Pro 24) read 1.30.
-const RED_MARGIN: f64 = 1.4;
+/// How many of the closest display models vote on the backlight, and decide
+/// which white to trust.
+pub const VOTERS: usize = 10;
+/// The recommendation should read white this close (Δu′v′) to their middle.
+const SAME_WHITE: f64 = 0.0005;
+/// Below this, a file's spectra don't tell red, green and blue apart. Real
+/// displays are above 0.13.
+const MIN_VOLUME: f64 = 0.1;
+
+/// How much closer a file on this computer must be if its backlight is rare,
+/// in points per factor of e. Tested on the database's displays.
+const RARITY_WEIGHT: f64 = 0.3;
+
+/// The share of the online database's 2,176 display models with this backlight.
+fn share_of_displays(backlight: Backlight) -> f64 {
+    match backlight {
+        Backlight::WhiteLed => 0.357,
+        Backlight::Pfs => 0.347,
+        Backlight::QuantumDotOrRgbLed => 0.098,
+        Backlight::Fluorescent => 0.068,
+        Backlight::Oled => 0.065,
+        Backlight::WideGamutPhosphor => 0.042,
+        Backlight::PlasmaOrCrt => 0.023,
+    }
+}
+
+/// How well a suggestion did when it was tried on 1,000 displays of the
+/// online database, leaving out each display's own model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reliability {
+    /// How often its backlight was the display's, 0 to 1.
+    pub kind_right: f64,
+    /// How far off white was (Δu′v′), typically and for the worst tenth.
+    pub white_typical: f64,
+    pub white_worst_tenth: f64,
+}
 
 /// Compares corrections with one display.
 pub struct Matcher<'a> {
@@ -187,8 +208,9 @@ impl Matcher<'_> {
     }
 
     fn compare(&self, ccss: &Ccss, name: String, origin: Origin) -> Option<Candidate> {
-        let score = score(ccss, self.sensors, self.display.primaries)?;
-        if !score.mean.is_finite() {
+        let splits = file_splits(ccss, self.sensors);
+        let score = score(&splits, self.display.primaries)?;
+        if !score.mean.is_finite() || !has_three_primaries(&splits) {
             return None;
         }
         let calibration =
@@ -199,7 +221,6 @@ impl Matcher<'_> {
         Some(Candidate {
             origin,
             backlight: Backlight::from_spectra(&ccss.spectra),
-            red_out_of_reach: self.red_out_of_reach(ccss),
             same_model: names_model(&name, self.model) || names_model(ccss.display(), self.model),
             is_family,
             white_shift: None,
@@ -209,15 +230,6 @@ impl Matcher<'_> {
             name,
             score,
         })
-    }
-
-    /// The purer and deeper a red, the less of it the green sensor sees
-    /// compared with the red one. Mixing in other primaries can only add
-    /// green, so a display can't be redder than its own spectra.
-    fn red_out_of_reach(&self, ccss: &Ccss) -> bool {
-        let purity = |hz: [f64; 3]| if hz[1] > 0.0 { hz[0] / hz[1] } else { 0.0 };
-        let reach = ccss.spectra.iter().map(|s| purity(sensor_response(self.sensors, s))).fold(0.0, f64::max);
-        purity(self.display.primaries[0]) > RED_MARGIN * reach
     }
 }
 
@@ -234,12 +246,8 @@ impl Ranking {
         }
         let online = candidates.iter().any(|c| matches!(c.origin, Origin::Database(_)));
         let votes = if online { votes(&candidates) } else { Vec::new() };
-        let mut ranking = Ranking { votes, candidates, recommended: None, fallback: false };
-        ranking.recommended = if online { ranking.recommend() } else { ranking.closest_match() };
-        if ranking.recommended.is_none() {
-            ranking.recommended = ranking.closest_file();
-            ranking.fallback = ranking.recommended.is_some();
-        }
+        let mut ranking = Ranking { votes, candidates, recommended: None };
+        ranking.recommended = ranking.recommend();
         let white = ranking.recommended.and_then(|i| ranking.candidates[i].white);
         for c in &mut ranking.candidates {
             c.white_shift = white.zip(c.white).map(|(a, b)| a.distance(b));
@@ -247,74 +255,49 @@ impl Ranking {
         ranking
     }
 
-    /// The candidate to use when only files on this computer were compared.
-    /// They are a handful, most of them of other kinds, so their votes and
-    /// their average white say little: the closest match is the better guess
-    /// (tested on the online database's displays).
-    fn closest_match(&self) -> Option<usize> {
-        let first = |wanted: &dyn Fn(&Candidate) -> bool| self.candidates.iter().position(|c| !c.red_out_of_reach && wanted(c));
-        first(&|c| c.same_model).or_else(|| first(&|_| true))
+    /// The candidate to use: the closest made for this model, else the
+    /// closest of the likely kind.
+    fn recommend(&self) -> Option<usize> {
+        let first = |wanted: &dyn Fn(&Candidate) -> bool| self.candidates.iter().position(wanted);
+        first(&|c| c.same_model).or_else(|| match self.votes.first() {
+            Some((likely, _)) => {
+                // Prefer one that agrees with the closest about white: a few
+                // uploads match the primaries but were measured badly.
+                let middle = middle_white(self.closest_models().filter_map(|c| c.white));
+                let agrees = |c: &Candidate| c.white.zip(middle).is_some_and(|(a, b)| a.distance(b) <= SAME_WHITE);
+                first(&|c| c.backlight == Some(*likely) && agrees(c)).or_else(|| first(&|c| c.backlight == Some(*likely)))
+            }
+            None => self.closest_allowing_for_rarity(),
+        })
     }
 
-    /// The candidate to use, with the online database. What matters in the end is how a correction
-    /// reads white, so the closest corrections that can make the display's
-    /// red decide what white is; whichever is used must agree with them.
-    /// Prefers one made for this model, then of the most common backlight
-    /// among the closest (the lab-measured family file, else the closest of
-    /// that kind), then the closest. Nothing if the closest disagree too much
-    /// about white.
-    fn recommend(&self) -> Option<usize> {
-        let white = middle_white(self.white_voters().into_iter().filter_map(|c| c.white))?;
-        if self.white_spread()? > WHITE_SPREAD {
+    /// With a handful of files there's no vote. The closest is the best
+    /// guess, but a rare backlight has to be clearly closer than a common one.
+    fn closest_allowing_for_rarity(&self) -> Option<usize> {
+        let handicap = |c: &Candidate| c.backlight.map_or(0.0, |b| -RARITY_WEIGHT * share_of_displays(b).ln());
+        let total = |c: &Candidate| c.score.mean + handicap(c);
+        (0..self.candidates.len()).min_by(|a, b| total(&self.candidates[*a]).total_cmp(&total(&self.candidates[*b])))
+    }
+
+    /// The candidates that vote: the closest, one per display model.
+    fn closest_models(&self) -> impl Iterator<Item = &Candidate> {
+        closest_models(&self.candidates)
+    }
+
+    /// What to expect of the recommendation. `None` if it was made for this
+    /// model, or if there is none.
+    pub fn reliability(&self) -> Option<Reliability> {
+        if self.candidates[self.recommended?].same_model {
             return None;
         }
-        let likely = self.votes.first().map(|v| v.0);
-        let agrees = |c: &Candidate| {
-            !c.red_out_of_reach && c.white.is_some_and(|w| w.distance(white) <= SAME_WHITE)
+        let (kind_right, white_typical, white_worst_tenth) = match self.votes.first() {
+            None => (0.57, 0.0010, 0.0029),
+            Some((_, 8..)) => (0.93, 0.0003, 0.0009),
+            Some((_, 6..=7)) => (0.69, 0.0004, 0.0016),
+            Some((_, 4..=5)) => (0.49, 0.0008, 0.0022),
+            Some(_) => (0.32, 0.0012, 0.0035),
         };
-        let first = |wanted: &dyn Fn(&Candidate) -> bool| self.candidates.iter().position(|c| agrees(c) && wanted(c));
-        let likely_kind = |c: &Candidate| likely.is_some() && c.backlight == likely;
-        first(&|c| c.same_model)
-            .or_else(|| first(&|c| c.is_family && likely_kind(c)))
-            .or_else(|| first(&likely_kind))
-            .or_else(|| first(&|_| true))
-    }
-
-    /// The closest corrections that can make the display's red and read its
-    /// white, one per display model.
-    fn white_voters(&self) -> Vec<&Candidate> {
-        self.candidates
-            .iter()
-            .filter(|c| c.first_of_model && !c.red_out_of_reach && c.white.is_some())
-            .take(WHITE_VOTERS)
-            .collect()
-    }
-
-    /// The most common backlight holds less than half the votes.
-    pub fn close_call(&self) -> bool {
-        self.votes.first().is_some_and(|(_, n)| 2 * n < self.voters())
-    }
-
-    /// The closest correction file on this computer, preferring one of the
-    /// most common backlight among the closest, then one that can make the
-    /// display's red.
-    fn closest_file(&self) -> Option<usize> {
-        let likely = self.votes.first().map(|v| v.0);
-        let file = |c: &Candidate| matches!(c.origin, Origin::File(_));
-        let first = |wanted: &dyn Fn(&Candidate) -> bool| self.candidates.iter().position(|c| file(c) && wanted(c));
-        first(&|c| !c.red_out_of_reach && likely.is_some() && c.backlight == likely)
-            .or_else(|| first(&|c| !c.red_out_of_reach))
-            .or_else(|| first(&|_| true))
-    }
-
-    /// How much the closest usable corrections disagree about white: the
-    /// median distance (Δu′v′) from their median white.
-    pub fn white_spread(&self) -> Option<f64> {
-        let whites: Vec<Uv> = self.white_voters().into_iter().filter_map(|c| c.white).collect();
-        let white = middle_white(whites.iter().copied())?;
-        let mut d: Vec<f64> = whites.iter().map(|w| w.distance(white)).collect();
-        d.sort_by(f64::total_cmp);
-        d.get(d.len() / 2).copied()
+        Some(Reliability { kind_right, white_typical, white_worst_tenth })
     }
 
     /// How many candidates voted.
@@ -323,14 +306,14 @@ impl Ranking {
     }
 }
 
-/// Count the backlights of the closest candidates that can make the
-/// display's red, one per display model. With few candidates, only the
-/// closest quarter votes.
+fn closest_models(candidates: &[Candidate]) -> impl Iterator<Item = &Candidate> {
+    candidates.iter().filter(|c| c.first_of_model && c.white.is_some() && c.backlight.is_some()).take(VOTERS)
+}
+
+/// Count the backlights of the closest display models.
 fn votes(candidates: &[Candidate]) -> Vec<(Backlight, usize)> {
-    let voters = (candidates.len() / 4).clamp(3, VOTERS);
     let mut votes: Vec<(Backlight, usize)> = Vec::new();
-    let voting = candidates.iter().filter(|c| c.first_of_model && !c.red_out_of_reach);
-    for b in voting.filter_map(|c| c.backlight).take(voters) {
+    for b in closest_models(candidates).filter_map(|c| c.backlight) {
         match votes.iter_mut().find(|(v, _)| *v == b) {
             Some((_, n)) => *n += 1,
             None => votes.push((b, 1)),
@@ -385,10 +368,19 @@ mod tests {
     }
 
     #[test]
-    fn small_channels_matter() {
-        let a = split([800.0, 98.0, 9.5]).unwrap();
-        let b = split([800.0, 98.0, 19.0]).unwrap();
-        assert!(split_distance(a, b) > 50.0);
+    fn distance_is_the_light_that_moved() {
+        let a = split([900.0, 90.0, 10.0]).unwrap();
+        // The tiny blue channel doubles, which says little.
+        assert!(split_distance(a, split([900.0, 90.0, 20.0]).unwrap()) < 1.5);
+        assert!(split_distance(a, split([800.0, 190.0, 10.0]).unwrap()) > 10.0);
+    }
+
+    #[test]
+    fn files_without_three_primaries_are_refused() {
+        let (r, g, b) = ([0.9, 0.09, 0.01], [0.44, 0.52, 0.04], [0.03, 0.09, 0.88]);
+        assert!(has_three_primaries(&[r, g, b]));
+        assert!(!has_three_primaries(&[r, r, b]));
+        assert!(!has_three_primaries(&[]));
     }
 
     fn candidate(name: &str, backlight: Backlight, mean: f64, white_u: f64) -> Candidate {
@@ -397,7 +389,6 @@ mod tests {
             name: name.into(),
             backlight: Some(backlight),
             score: MatchScore { per_primary: [mean; 3], mean },
-            red_out_of_reach: false,
             same_model: false,
             is_family: false,
             white_shift: None,
@@ -413,64 +404,37 @@ mod tests {
     }
 
     #[test]
-    fn a_family_file_is_preferred_if_it_agrees_about_white() {
-        let list = |family_u: f64| {
-            let mut list: Vec<Candidate> =
-                (0..20).map(|i| candidate(&format!("user {i}"), Backlight::Pfs, 5.0 + i as f64, 0.198)).collect();
-            list.push(Candidate { is_family: true, ..candidate("other family", Backlight::WhiteLed, 30.0, 0.198) });
-            list.push(candidate("closest", Backlight::WhiteLed, 1.0, 0.2045));
-            list.push(Candidate { is_family: true, ..candidate("family", Backlight::Pfs, 40.0, family_u) });
-            list
-        };
-        assert_eq!(recommended(list(0.199)), "family");
-        assert_eq!(recommended(list(0.203)), "user 0");
+    fn suggests_the_closest_of_the_most_common_kind() {
+        let mut list = vec![candidate("closest", Backlight::WideGamutPhosphor, 0.2, 0.2)];
+        list.extend((0..9).map(|i| candidate(&format!("pfs {i}"), Backlight::Pfs, 0.3 + 0.1 * i as f64, 0.2)));
+        assert_eq!(recommended(list.clone()), "pfs 0");
+        // Unless it reads white unlike the rest.
+        list[1].white = Some(Uv { u: 0.21, v: 0.47 });
+        assert_eq!(recommended(list), "pfs 1");
     }
 
     #[test]
-    fn files_that_cannot_make_the_red_do_not_vote() {
-        let mut list: Vec<Candidate> = (0..12)
-            .map(|i| Candidate { red_out_of_reach: true, ..candidate("no", Backlight::Fluorescent, i as f64, 0.2) })
-            .collect();
-        list.push(candidate("yes", Backlight::Pfs, 60.0, 0.2));
+    fn a_file_for_this_model_wins() {
+        let mut list: Vec<Candidate> = (0..12).map(|i| candidate(&format!("pfs {i}"), Backlight::Pfs, i as f64, 0.2)).collect();
+        list.push(Candidate { same_model: true, ..candidate("mine", Backlight::Oled, 20.0, 0.21) });
         let r = Ranking::new(list);
-        assert_eq!(r.votes, [(Backlight::Pfs, 1)]);
-        assert_eq!(r.candidates[r.recommended.unwrap()].name, "yes");
+        assert_eq!(r.candidates[r.recommended.unwrap()].name, "mine");
+        assert_eq!(r.reliability(), None);
     }
 
     #[test]
-    fn falls_back_to_the_closest_file_when_the_closest_disagree_about_white() {
-        let list = |step: f64| {
-            let mut list: Vec<Candidate> =
-                (0..10).map(|i| candidate(&format!("online {i}"), Backlight::Pfs, i as f64, 0.2 + step * i as f64)).collect();
-            list.push(Candidate { origin: Origin::File(PathBuf::from("a.ccss")), ..candidate("file", Backlight::Pfs, 50.0, 0.3) });
-            Ranking::new(list)
-        };
-        let agree = list(0.0002);
-        assert!(!agree.fallback);
-        assert_eq!(agree.candidates[agree.recommended.unwrap()].name, "online 0");
-        let disagree = list(0.002);
-        assert!(disagree.fallback);
-        assert_eq!(disagree.candidates[disagree.recommended.unwrap()].name, "file");
-    }
-
-    #[test]
-    fn with_only_local_files_the_closest_wins() {
-        let file = |name: &str, kind, mean, u| Candidate { origin: Origin::File(PathBuf::from(name)), ..candidate(name, kind, mean, u) };
-        let mut list = vec![file("PFS", Backlight::Pfs, 10.7, 0.198)];
-        // Two of another kind, further away, agree with each other about white.
-        list.push(file("RG 1", Backlight::WideGamutPhosphor, 24.3, 0.2015));
-        list.push(Candidate { is_family: true, ..file("RG 2", Backlight::WideGamutPhosphor, 24.4, 0.2015) });
-        list.push(Candidate { red_out_of_reach: true, ..file("washed out", Backlight::WhiteLed, 5.0, 0.2) });
-        let r = Ranking::new(list);
-        assert!(r.votes.is_empty() && !r.fallback);
-        assert_eq!(r.candidates[r.recommended.unwrap()].name, "PFS");
+    fn with_only_local_files_a_rare_kind_must_be_clearly_closer() {
+        let file = |name: &str, kind, mean| Candidate { origin: Origin::File(PathBuf::from(name)), ..candidate(name, kind, mean, 0.2) };
+        let list = |rare: f64| vec![file("tube", Backlight::Fluorescent, rare), file("pfs", Backlight::Pfs, 1.0)];
+        assert_eq!(recommended(list(0.9)), "pfs");
+        assert_eq!(recommended(list(0.3)), "tube");
+        assert!(Ranking::new(list(0.9)).votes.is_empty());
     }
 
     #[test]
     fn each_model_votes_once() {
         let mut list: Vec<Candidate> = (0..5).map(|i| candidate("Dell P3221D", Backlight::WideGamutPhosphor, i as f64, 0.2)).collect();
         list.extend((0..3).map(|i| candidate(&format!("pfs {i}"), Backlight::Pfs, 10.0 + i as f64, 0.2)));
-        list.extend((0..8).map(|i| candidate(&format!("far {i}"), Backlight::WhiteLed, 50.0 + i as f64, 0.2)));
         let r = Ranking::new(list);
         assert_eq!(r.votes, [(Backlight::Pfs, 3), (Backlight::WideGamutPhosphor, 1)]);
         assert_eq!(r.candidates[r.recommended.unwrap()].name, "pfs 0");

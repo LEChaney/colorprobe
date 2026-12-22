@@ -124,8 +124,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     egui::CollapsingHeader::new("Which spectral correction fits this display?").default_open(true).show(ui, |ui| {
         ui.label(
-            "How a primary's light splits across the instrument's three sensors depends on the shape of its spectrum. For each correction, this compares the split its spectra would give with the split measured for this display's red, green and blue. Lower is closer: under about 15 is close. It is a guide, not proof: three sensors see only a blurred view of a spectrum.",
+            "How a primary's light splits across the instrument's three sensors depends on the shape of its spectrum. For each correction, this compares the split its spectra would give with the split measured for this display's red, green and blue. The scores are percentage points: about how much of the light lands on a different sensor. Lower is closer, but it is a guide, not proof: three sensors see only a blurred view of a spectrum.",
         );
+        ui.label("Measure in the monitor's native or widest color mode. A mode that imitates sRGB or another space mixes the primaries, and mixed primaries can match the wrong kind of backlight very closely.");
         ui.add_space(4.0);
         download_row(app, ui);
         let ranking = app.corrections.ranking.clone();
@@ -134,9 +135,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             return;
         }
         summary(&ranking, ui);
-        if ranking.fallback {
-            ui.label("The closest corrections disagree about this display's white, so this is the closest correction file on this computer of the most common kind among them. If the display has modes that imitate sRGB or another space, measure it in its native or widest mode: imitated colors hide the backlight's own.");
-        }
         if let Some(i) = ranking.recommended {
             let best = &ranking.candidates[i];
             ui.horizontal_wrapped(|ui| {
@@ -145,9 +143,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     use_candidate(app, &best.origin);
                 }
             });
-            if !ranking.fallback {
-                ui.small(reason(&ranking, best));
-            }
+            ui.small(reason(&ranking, best));
         }
         ui.add_space(4.0);
         let chosen = table(app, &ranking, ui);
@@ -203,44 +199,38 @@ fn summary(ranking: &Ranking, ui: &mut Ui) {
         return;
     }
     ui.label(format!(
-        "Backlight of the {} closest that can make this display's red, one per display model, read from their spectra: {}.{}",
+        "Backlight of the {} closest display models, read from their spectra: {}.",
         ranking.voters(),
         votes.join(", "),
-        if ranking.close_call() {
-            " A close call: the closest matches come from different kinds, so check the display's specifications or a review too."
-        } else {
-            " A guide only: close matches can come from different kinds."
-        }
     ));
 }
 
 fn reason(ranking: &Ranking, best: &Candidate) -> String {
-    if ranking.votes.is_empty() {
-        let why = if best.same_model {
-            "It was measured on a display of this model."
-        } else {
-            "It's the closest match among the files on this computer."
-        };
-        return format!("{why} That's only a few files: get or include the online corrections for a more reliable suggestion.");
-    }
-    let why = if best.same_model {
-        "It was measured on a display of this model"
-    } else if best.is_family {
-        "It's a lab-measured average of several displays of one kind"
-    } else {
-        "It's the closest"
+    let Some(r) = ranking.reliability() else {
+        return "It's the closest one made for a display with this name. Some names cover several models, so check that it's yours.".into();
     };
-    let spread = ranking.white_spread().map_or(String::new(), |s| format!(" (they typically differ by Δu′v′ {s:.4})"));
+    let why = if ranking.votes.is_empty() {
+        "It's the closest file on this computer, allowing for how common each backlight is. Get or include the online corrections for a more reliable suggestion.".to_owned()
+    } else {
+        let kind = best.backlight.map_or("", |b| b.name());
+        let doubt = if r.kind_right < 0.6 {
+            " They don't agree well, so check the display's specifications or a review, and that the monitor isn't in an sRGB or similar mode."
+        } else {
+            ""
+        };
+        format!("It's the closest of the most common kind among those ({kind}), leaving out any that read white unlike the rest.{doubt}")
+    };
     format!(
-        "{why}{kind}, and it reads this display's white like the closest corrections do{spread}. Up to 0.002 is hard to see.",
-        kind = best.backlight.filter(|b| ranking.votes.first().is_some_and(|v| v.0 == *b)).map_or(String::new(), |b| format!(", of the most common kind among the closest ({})", b.name()))
+        "{why} In a test on 1,000 other displays, suggestions like this had the right kind of backlight {:.0}% of the time, and white was typically off by Δu′v′ {:.4} (one in ten by over {:.4}; up to 0.002 is hard to see). The instrument's own error comes on top.",
+        r.kind_right * 100.0,
+        r.white_typical,
+        r.white_worst_tenth
     )
 }
 
 /// The ranking table. Returns the candidate whose "Use" was clicked.
 fn table(app: &App, ranking: &Ranking, ui: &mut Ui) -> Option<Origin> {
     let mut chosen = None;
-    let dim = ui.visuals().weak_text_color();
     egui::Grid::new("ccss_rank").striped(true).show(ui, |ui| {
         for h in ["Correction", "Backlight (from its spectra)", "Red", "Green", "Blue", "Mean", "White shift", ""] {
             ui.strong(h);
@@ -250,15 +240,10 @@ fn table(app: &App, ranking: &Ranking, ui: &mut Ui) -> Option<Origin> {
             let mut name = RichText::new(app.corrections.name_for_display(c));
             if Some(i) == ranking.recommended {
                 name = name.strong();
-            } else if c.red_out_of_reach {
-                name = name.color(dim);
             }
             let mut notes = Vec::new();
-            if c.red_out_of_reach {
-                notes.push("This display's red is much purer than any in this file, so it's probably a different kind of display.");
-            }
             if c.same_model {
-                notes.push("Made for a display of this model.");
+                notes.push("Made for a display with this name.");
             }
             if c.is_family {
                 notes.push("A lab-measured average of several displays of one kind.");
@@ -269,9 +254,9 @@ fn table(app: &App, ranking: &Ranking, ui: &mut Ui) -> Option<Origin> {
             }
             ui.label(c.backlight.map_or("?", |b| b.name()));
             for v in c.score.per_primary {
-                ui.monospace(format!("{v:.1}"));
+                ui.monospace(format!("{v:.2}"));
             }
-            ui.monospace(format!("{:.1}", c.score.mean));
+            ui.monospace(format!("{:.2}", c.score.mean));
             match c.white_shift {
                 Some(s) => {
                     let color = if s > 0.004 {

@@ -6,6 +6,7 @@
 //! * [`diagram`] — the chromaticity diagram widget.
 //! * [`tone_chart`] — the tone curve chart widget.
 //! * [`tint_chart`] — the gray tint (RGB balance) chart widget.
+//! * [`match_figure`] — the Learn tab's figures on choosing a correction.
 //! * [`patch`] — controls the solid-color patch window from the app.
 //! * [`patch_window`] — the patch window process itself (8-bit or scRGB output).
 //! * [`patch_protocol`] — the text messages between the two.
@@ -17,6 +18,7 @@ pub mod corrections;
 pub mod diagram;
 pub mod learn_tab;
 pub mod dpi_drag;
+pub mod match_figure;
 pub mod patch;
 pub mod patch_protocol;
 pub mod patch_window;

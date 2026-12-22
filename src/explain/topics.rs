@@ -26,6 +26,9 @@ pub fn find(id: &str) -> Option<&'static Topic> {
     TOPICS.iter().find(|t| t.id.eq_ignore_ascii_case(id))
 }
 
+/// The id of the topic the Learn tab adds figures to, one per section.
+pub const MATCHING: &str = "matching";
+
 const TOPICS: &[Topic] = &[
     Topic {
         id: "measuring",
@@ -233,6 +236,53 @@ const TOPICS: &[Topic] = &[
                  certain as you can get without a spectrometer. Only a spectrometer \
                  measures the spectrum itself; a colorimeter sees a blurred, three-number \
                  view of it.",
+            ),
+        ],
+    },
+    Topic {
+        id: MATCHING,
+        title: "How the suggested correction is chosen",
+        summary: "Files whose light would split across the sensors like your display's light did.",
+        sections: &[
+            (
+                "1. The colorimeter sees light through three filters",
+                "Each sensor responds strongly to some wavelengths and weakly to others. The \
+                 curves overlap and slope, so a small shift in a light's wavelengths changes how \
+                 much of it each sensor picks up. A correction file stores the light of a \
+                 display's red, green and blue, wavelength by wavelength.",
+            ),
+            (
+                "2. Each color becomes three shares",
+                "For your display, the shares come from the Display check's readings: how much \
+                 of the total signal came from each sensor. For a file, the app works out what \
+                 your colorimeter's sensors would have read from the stored light. Only the \
+                 shares count, so brightness doesn't matter.",
+            ),
+            (
+                "3. The score is how far apart the shares are",
+                "Take the difference in each of the three shares, in percentage points, square \
+                 them, add them up and take the square root. Do that for red, green and blue, \
+                 and average the three. Lower is closer.",
+            ),
+            (
+                "4. The closest displays vote",
+                "A file made for your display's own model is used if there is one. Otherwise \
+                 the 10 closest display models vote with the kind of backlight their light \
+                 shows. The closest file of the winning kind is suggested, skipping those whose \
+                 white doesn't agree with the group: white isn't part of the score, and it's \
+                 what you notice most.\n\n\
+                 With only the few files on this computer there is no vote. The closest wins, \
+                 but a rare kind of backlight has to be clearly closer than a common one.",
+            ),
+            (
+                "Why it's only a guide",
+                "Three numbers can't describe a whole spectrum. A smooth hump and a set of thin \
+                 lines can give nearly the same shares. That is why the app takes a vote instead \
+                 of trusting the best score, and why it tells you how often suggestions like \
+                 yours were right when tested on other displays.\n\n\
+                 Measure in the monitor's native or widest color mode. A mode that imitates sRGB \
+                 mixes the three primaries, and the mixtures can match the wrong kind of \
+                 backlight very closely.",
             ),
         ],
     },

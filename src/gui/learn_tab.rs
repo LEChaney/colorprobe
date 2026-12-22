@@ -5,6 +5,7 @@ use egui::{RichText, Ui};
 use crate::explain::topics;
 
 use super::app::App;
+use super::match_figure;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let all = topics::all();
@@ -26,11 +27,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.heading(topic.title);
             ui.label(RichText::new(topic.summary).italics());
             ui.add_space(8.0);
-            for (heading, text) in topic.sections {
+            for (i, (heading, text)) in topic.sections.iter().enumerate() {
                 ui.label(RichText::new(*heading).strong().size(16.0));
                 for paragraph in text.split("\n\n") {
                     ui.label(paragraph);
                     ui.add_space(4.0);
+                }
+                if topic.id == topics::MATCHING {
+                    match_figure::show(app, i, ui);
                 }
                 ui.add_space(8.0);
             }

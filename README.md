@@ -83,7 +83,7 @@ Display Pro HL on Windows 11.
   sRGB vs gamma 2.2 / 2.4 / BT.1886), which CSS color spaces it reproduces,
   and how closely it follows HDR's PQ curve (BT.2020 PQ PNGs from 1 to
   10,000 cd/m²).
-* **Learn.** Short articles on why displays have different reds, what a white
+* **Learn.** Short articles on why displays have different reds, how the suggested correction is chosen, what a white
   point is (D65 vs D50 vs "equal energy"), transfer functions, and CCSS / CCMX
   corrections.
 

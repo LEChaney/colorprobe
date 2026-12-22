@@ -197,7 +197,7 @@ fn spectrum_color(obs: &Observer, s: &Spectrum) -> Color32 {
 }
 
 /// A minimal line plot of spectra over 380–730 nm, each normalized to peak 1.
-fn curve_plot(ui: &mut Ui, series: &[(&Spectrum, Color32, bool)]) {
+pub(super) fn curve_plot(ui: &mut Ui, series: &[(&Spectrum, Color32, bool)]) {
     let width = ui.available_width().min(700.0);
     let (response, painter) = ui.allocate_painter(Vec2::new(width, width * 0.45), Sense::hover());
     let rect = response.rect.shrink2(Vec2::new(30.0, 18.0));

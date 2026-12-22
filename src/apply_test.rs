@@ -133,6 +133,7 @@ fn test(runner: &mut Runner, device: &str) -> Result<()> {
     let base = measure("as it is", Instant::now())?;
 
     let mut verdicts = Vec::new();
+    let mut ramp_write_kills = None;
     for (file, what, profile) in [
         (CURVES, "curves", exaggerated_profile(1.6, [1.0; 3], "colorprobe apply test: curves (temporary)")),
         (MATRIX, "matrix", exaggerated_profile(1.0, [1.0, 1.0, 0.6], "colorprobe apply test: matrix (temporary)")),
@@ -152,6 +153,17 @@ fn test(runner: &mut Runner, device: &str) -> Result<()> {
         std::thread::sleep(Duration::from_secs(2));
         readings.push(measure("after a reload", start)?);
         let applied: Vec<bool> = readings.iter().map(|r| shows(what, &base, r)).collect();
+        if what == "curves" && applied[3] {
+            // Does writing the graphics card's gamma ramp (as profile
+            // loaders do) replace the profile's curves?
+            if let Some(ramp) = platform::gamma_ramp(device) {
+                let _ = platform::set_gamma_ramp(device, &ramp.slightly_changed());
+                platform::set_gamma_ramp(device, &ramp).map_err(anyhow::Error::msg)?;
+                std::thread::sleep(Duration::from_secs(2));
+                let after = measure("after a gamma ramp write", start)?;
+                ramp_write_kills = Some(!shows(what, &base, &after));
+            }
+        }
         verdicts.push((what, applied));
     }
 
@@ -165,6 +177,11 @@ fn test(runner: &mut Runner, device: &str) -> Result<()> {
             None => "NOT applied, even after a reload".into(),
         };
         println!("  {what:<7} {text}");
+    }
+    match ramp_write_kills {
+        Some(true) => println!("  Writing the graphics card's gamma ramp REMOVED the profile's curves."),
+        Some(false) => println!("  Writing the graphics card's gamma ramp left the profile's curves in place."),
+        None => {}
     }
     println!("\nThe test profiles change grays or white far more than a calibration does, so \"not applied\" is not drift.");
     Ok(())

@@ -308,10 +308,18 @@ pub fn reload_active_profile(device_name: &str) -> Result<(), String> {
 /// Some drivers ignore curves identical to the ones already loaded, so a
 /// slightly different ramp goes first. DisplayCAL's profile loader does the
 /// same on every driver.
+///
+/// Curves that already read as wanted are left alone: on some drivers
+/// (NVIDIA with Auto Color Management, it seems) the gamma ramp shares the
+/// hardware with the MHC2 profile's curves, and writing one replaces the
+/// profile's.
 pub fn refresh_gamma_ramp(device_name: &str) -> Result<(), String> {
     const ATTEMPTS: usize = 5;
     const PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
     let wanted = expected_gamma_ramp(device_name);
+    if gamma_ramp(device_name).is_some_and(|r| r.matches(&wanted)) {
+        return Ok(());
+    }
     for _ in 0..ATTEMPTS {
         // Only a trick to make the next call count: its own failure is harmless.
         let _ = set_gamma_ramp(device_name, &wanted.slightly_changed());

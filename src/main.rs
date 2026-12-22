@@ -203,6 +203,11 @@ enum Command {
         /// The display to test (e.g. DISPLAY2, as `displays` lists it).
         #[arg(long)]
         display: String,
+        /// Also test this installed profile (a file name in the Windows
+        /// color folder), and the curves test with its primaries and
+        /// brightness range.
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Show what a display profile (.icc/.icm) contains: primaries, vcgt, MHC2.
     Profile {
@@ -275,7 +280,7 @@ fn main() -> Result<()> {
             calibrate::run(ccss.as_deref(), Targets { white, tone }, Steps { skip_baseline, adjust_white, target_nits: brightness }, display.as_deref())
         }
         Command::ReloadProfile { display } => reload_profile(&display),
-        Command::ApplyTest { ccss, display } => apply_test::run(ccss.as_deref(), &display),
+        Command::ApplyTest { ccss, display, profile } => apply_test::run(ccss.as_deref(), &display, profile.as_deref()),
         Command::ClearCurves { display } => clear_curves(&display),
         Command::PresetTest { preset, ccss, display } => preset_test::run(ccss.as_deref(), &preset, display.as_deref()),
         Command::Ramp { ccss, from, to, steps } => display_test::ramp(ccss.as_deref(), from, to, steps),
@@ -478,6 +483,8 @@ fn show_profile(file: &std::path::Path) -> Result<()> {
                 max_step,
                 steps.iter().sum::<f64>() / steps.len().max(1) as f64
             );
+            let at = |v: f64| colorprobe::color::mhc2_calibration::lut_at(lut, v);
+            println!("                     at 25/50/75/100%: {:.4} / {:.4} / {:.4} / {:.4}", at(0.25), at(0.5), at(0.75), at(1.0));
         }
     }
     Ok(())

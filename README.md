@@ -149,7 +149,7 @@ colorprobe displays             each display's color mode, EDID, DXGI colorimetr
 colorprobe profile FILE         what a display profile contains (primaries, vcgt, MHC2 matrix and curves)
 colorprobe clear-curves DISPLAY2   remove leftover calibration curves (vcgt) from the graphics card
 colorprobe reload-profile DISPLAY2 after switching profiles in Windows: reload the conversion and clear leftover curves
-colorprobe apply-test --display DISPLAY2 [--ccss FILE]   does Windows apply MHC2 profiles here? (curves and matrix tested apart; restores the default)
+colorprobe apply-test --display DISPLAY2 [--profile NAME] [--ccss FILE]   does Windows apply MHC2 profiles here? (curves and matrix tested apart; with --profile, also that profile; restores the default)
 colorprobe preset-test NAME [--display DISPLAY2] [--ccss FILE]
                                 sRGB accuracy of the monitor preset you selected, with no profile, ACM off and on
 colorprobe ramp [--from R,G,B] [--to R,G,B] [--steps N]

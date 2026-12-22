@@ -12,7 +12,13 @@
 //!
 //! Each is made the default, then white and gray 128 are measured a few
 //! times (Windows can apply a profile late), and again after a reload of the
-//! display's color pipeline. The previous default profile is put back
+//! display's color pipeline.
+//!
+//! With `--profile`, that profile is tested too, against the bare panel
+//! (measured through a pass-through profile), with what its curves predict;
+//! and so is the curves test given the profile's primaries and brightness
+//! range, then its brightness range only, to find what stops curves from
+//! applying. The previous default profile is put back
 //! afterwards, also when a measurement fails (not when the program is
 //! killed).
 
@@ -21,7 +27,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
-use colorprobe::color::mhc2_calibration::exaggerated_profile;
+use colorprobe::color::icc::IccProfile;
+use colorprobe::color::icc_write::{Colorants, DisplayProfile};
+use colorprobe::color::mhc2_calibration::{exaggerate, exaggerated_profile, lut_at, passthrough_profile, uncorrected_profile};
+use colorprobe::color::rgb_space::{RgbSpace, TransferFunction};
 use colorprobe::color::xyz::Xyz;
 use colorprobe::color::patch_color::PatchColor;
 use colorprobe::gui::patch_protocol::Command;
@@ -31,6 +40,10 @@ use crate::display_test::{Runner, fmt_xy};
 
 const CURVES: &str = "colorprobe apply test curves (temporary).icc";
 const MATRIX: &str = "colorprobe apply test matrix (temporary).icc";
+const BARE: &str = "colorprobe apply test pass-through (temporary).icc";
+const LIKE: &str = "colorprobe apply test curves, its primaries (temporary).icc";
+const RANGE: &str = "colorprobe apply test curves, its range (temporary).icc";
+const TEMPORARY: [&str; 5] = [CURVES, MATRIX, BARE, LIKE, RANGE];
 const GRAY: u8 = 128;
 
 /// What was in use before the test; put back when dropped.
@@ -47,7 +60,7 @@ impl Drop for Restore {
         {
             problems.push(e);
         }
-        for name in [CURVES, MATRIX] {
+        for name in TEMPORARY {
             let _ = platform::remove_profile(&self.device, name);
             let _ = platform::uninstall_profile(name);
         }
@@ -76,7 +89,19 @@ impl Reading {
     }
 }
 
-pub fn run(ccss: Option<&Path>, display: &str) -> Result<()> {
+pub fn run(ccss: Option<&Path>, display: &str, profile: Option<&str>) -> Result<()> {
+    let real = match profile {
+        Some(name) => {
+            let path = platform::color_directory().join(name);
+            let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let parsed = IccProfile::parse(&bytes).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+            if parsed.mhc2.is_none() {
+                bail!("{name} has no MHC2 tag");
+            }
+            Some((name.to_owned(), parsed))
+        }
+        None => None,
+    };
     let name = if display.starts_with(r"\\") { display.to_owned() } else { format!(r"\\.\{display}") };
     // SAFETY: set before any other thread of ours reads the environment;
     // the patch window process inherits it.
@@ -109,13 +134,24 @@ pub fn run(ccss: Option<&Path>, display: &str) -> Result<()> {
 
     let result = {
         let _restore = Restore { device: device.clone(), profile: setup.and_then(|s| s.default_profile) };
-        test(&mut runner, &device)
+        test(&mut runner, &device, real.as_ref())
     };
     runner.window.send(&Command::Quit);
     result
 }
 
-fn test(runner: &mut Runner, device: &str) -> Result<()> {
+/// Which effect a test profile should show.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Curves,
+    Matrix,
+    /// A real profile: compared with what its curves predict.
+    Real,
+    /// Only measured: the bare panel.
+    Bare,
+}
+
+fn test(runner: &mut Runner, device: &str, real: Option<&(String, IccProfile)>) -> Result<()> {
     let mut measure = |label: &str, start: Instant| -> Result<Reading> {
         let white = runner.show_and_measure_quietly(PatchColor::Untagged8([255; 3]))?;
         let gray = runner.show_and_measure_quietly(PatchColor::Untagged8([GRAY; 3]))?;
@@ -134,14 +170,28 @@ fn test(runner: &mut Runner, device: &str) -> Result<()> {
 
     let mut verdicts = Vec::new();
     let mut ramp_write_kills = None;
-    for (file, what, profile) in [
-        (CURVES, "curves", exaggerated_profile(1.6, [1.0; 3], "colorprobe apply test: curves (temporary)")),
-        (MATRIX, "matrix", exaggerated_profile(1.0, [1.0, 1.0, 0.6], "colorprobe apply test: matrix (temporary)")),
-    ] {
+    let mut bare = None;
+    let mut tests: Vec<(&str, String, Kind, Option<DisplayProfile>)> = vec![
+        (CURVES, "curves".into(), Kind::Curves, Some(exaggerated_profile(1.6, [1.0; 3], "colorprobe apply test: curves (temporary)"))),
+        (MATRIX, "matrix".into(), Kind::Matrix, Some(exaggerated_profile(1.0, [1.0, 1.0, 0.6], "colorprobe apply test: matrix (temporary)"))),
+    ];
+    if let Some((name, p)) = real {
+        tests.push((BARE, "pass-through (bare panel)".into(), Kind::Bare, Some(passthrough_profile())));
+        tests.push((name, name.clone(), Kind::Real, None));
+        if let Some(like) = like_profile(p, true) {
+            tests.push((LIKE, "curves, with its primaries and range".into(), Kind::Curves, Some(like)));
+        }
+        if let Some(range) = like_profile(p, false) {
+            tests.push((RANGE, "curves, with its range only".into(), Kind::Curves, Some(range)));
+        }
+    }
+    for (file, what, kind, profile) in tests {
         println!("\n== Test profile: {what} ==");
-        let path = std::env::temp_dir().join(file);
-        std::fs::write(&path, profile.to_bytes())?;
-        platform::install_profile(&path).map_err(anyhow::Error::msg)?;
+        if let Some(profile) = profile {
+            let path = std::env::temp_dir().join(file);
+            std::fs::write(&path, profile.to_bytes())?;
+            platform::install_profile(&path).map_err(anyhow::Error::msg)?;
+        }
         platform::add_default_profile(device, file).map_err(anyhow::Error::msg)?;
         let start = Instant::now();
         let mut readings = Vec::new();
@@ -152,8 +202,22 @@ fn test(runner: &mut Runner, device: &str) -> Result<()> {
         platform::reload_active_profile(device).map_err(anyhow::Error::msg)?;
         std::thread::sleep(Duration::from_secs(2));
         readings.push(measure("after a reload", start)?);
-        let applied: Vec<bool> = readings.iter().map(|r| shows(what, &base, r)).collect();
-        if what == "curves" && applied[3] {
+        let last = *readings.last().context("no readings")?;
+        match kind {
+            Kind::Bare => {
+                bare = Some(last);
+                continue;
+            }
+            Kind::Real => {
+                if let (Some(b), Some((_, p))) = (bare, real) {
+                    report_real(p, &b, &last);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let applied: Vec<bool> = readings.iter().map(|r| shows(kind, &base, r)).collect();
+        if kind == Kind::Curves && ramp_write_kills.is_none() && applied[3] {
             // Does writing the graphics card's gamma ramp (as profile
             // loaders do) replace the profile's curves?
             if let Some(ramp) = platform::gamma_ramp(device) {
@@ -161,7 +225,7 @@ fn test(runner: &mut Runner, device: &str) -> Result<()> {
                 platform::set_gamma_ramp(device, &ramp).map_err(anyhow::Error::msg)?;
                 std::thread::sleep(Duration::from_secs(2));
                 let after = measure("after a gamma ramp write", start)?;
-                ramp_write_kills = Some(!shows(what, &base, &after));
+                ramp_write_kills = Some(!shows(kind, &base, &after));
             }
         }
         verdicts.push((what, applied));
@@ -176,7 +240,7 @@ fn test(runner: &mut Runner, device: &str) -> Result<()> {
             Some(_) => "applied only after a reload (ACM or display mode switched off and on)".into(),
             None => "NOT applied, even after a reload".into(),
         };
-        println!("  {what:<7} {text}");
+        println!("  {what:<40} {text}");
     }
     match ramp_write_kills {
         Some(true) => println!("  Writing the graphics card's gamma ramp REMOVED the profile's curves."),
@@ -190,9 +254,48 @@ fn test(runner: &mut Runner, device: &str) -> Result<()> {
 /// Does the reading show the test profile's effect? The curves profile
 /// lowers gray/white to about (gray/white)^1.6 (≈ 0.23 → 0.10); the matrix
 /// profile moves white about Δu′v′ 0.03 toward yellow. Half of either counts.
-fn shows(what: &str, base: &Reading, now: &Reading) -> bool {
-    match what {
-        "curves" => now.ratio() < base.ratio() * 0.75,
+fn shows(kind: Kind, base: &Reading, now: &Reading) -> bool {
+    match kind {
+        Kind::Curves => now.ratio() < base.ratio() * 0.75,
         _ => base.white.uv().zip(now.white.uv()).is_some_and(|(a, b)| a.distance(b) > 0.015),
     }
+}
+
+/// The curves test profile, given a real profile's brightness range and,
+/// with `primaries`, also its primaries, white and D50-adapted colorants.
+fn like_profile(p: &IccProfile, primaries: bool) -> Option<DisplayProfile> {
+    let mhc2 = p.mhc2.as_ref()?;
+    let mut base = if primaries {
+        let space = RgbSpace { name: "profile", red: p.red?, green: p.green?, blue: p.blue?, white: p.white?, transfer: TransferFunction::Srgb };
+        let mut b = uncorrected_profile(&space, "colorprobe apply test: curves, its primaries (temporary)");
+        b.colorants = Colorants::AdaptedToD50;
+        b
+    } else {
+        passthrough_profile()
+    };
+    base.description = format!("colorprobe apply test: curves, its {} (temporary)", if primaries { "primaries" } else { "range" });
+    base.luminance = p.luminance.unwrap_or(mhc2.max_nits);
+    base.mhc2.min_nits = mhc2.min_nits;
+    base.mhc2.max_nits = mhc2.max_nits;
+    Some(exaggerate(base, 1.6, [1.0; 3]))
+}
+
+/// How a real profile's gray compares with the bare panel and with what
+/// its curves predict (the panel's gamma estimated from the bare reading).
+fn report_real(p: &IccProfile, bare: &Reading, now: &Reading) {
+    let Some(mhc2) = &p.mhc2 else { return };
+    let v = f64::from(GRAY) / 255.0;
+    let gamma = bare.ratio().ln() / v.ln();
+    let green = &mhc2.luts[1];
+    let predicted = (lut_at(green, v) / lut_at(green, 1.0)).powf(gamma);
+    println!(
+        "  gray {GRAY} / white: bare panel {:.3}, this profile {:.3}, its curves predict {:.3} (panel gamma {:.2}, green curve at {GRAY}: {:.4})",
+        bare.ratio(),
+        now.ratio(),
+        predicted,
+        gamma,
+        lut_at(green, v)
+    );
+    let verdict = if (now.ratio() - predicted).abs() < (now.ratio() - bare.ratio()).abs() { "its curves are applied" } else { "its curves look NOT applied" };
+    println!("  => {verdict}");
 }

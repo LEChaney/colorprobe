@@ -511,11 +511,26 @@ pub fn passthrough_profile() -> DisplayProfile {
     uncorrected_profile(&RgbSpace::srgb(), "colorprobe pass-through (temporary)")
 }
 
+/// A lookup table's value at signal `v` (0..1), interpolated.
+pub fn lut_at(lut: &[f64], v: f64) -> f64 {
+    let Some(last) = lut.len().checked_sub(1) else { return v };
+    let x = v.clamp(0.0, 1.0) * last as f64;
+    let i = (x.floor() as usize).min(last.saturating_sub(1));
+    let t = x - i as f64;
+    lut[i] + (lut[(i + 1).min(last)] - lut[i]) * t
+}
+
 /// A deliberately wrong profile, to see whether Windows applies a profile's
 /// matrix and curves at all: identity except that every curve is raised to
 /// `power` and the matrix scales each channel by `scale`.
 pub fn exaggerated_profile(power: f64, scale: [f64; 3], description: &str) -> DisplayProfile {
-    let mut profile = uncorrected_profile(&RgbSpace::srgb(), description);
+    exaggerate(uncorrected_profile(&RgbSpace::srgb(), description), power, scale)
+}
+
+/// Replace a profile's MHC2 matrix and curves with the deliberately wrong
+/// ones of [`exaggerated_profile`], keeping everything else.
+pub fn exaggerate(mut profile: DisplayProfile, power: f64, scale: [f64; 3]) -> DisplayProfile {
+    profile.mhc2.luts = std::array::from_fn(|_| (0..LUT_SIZE).map(|i| i as f64 / (LUT_SIZE - 1) as f64).collect());
     profile.mhc2.matrix = mhc2_matrix(&Mat3::diagonal(scale));
     for lut in &mut profile.mhc2.luts {
         for v in lut.iter_mut() {

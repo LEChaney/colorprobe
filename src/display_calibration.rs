@@ -264,11 +264,25 @@ impl Flow {
         let stamp = timestamp();
         let short = display.friendly_name.trim().replace(|c: char| !c.is_ascii_alphanumeric(), "");
         let short = if short.is_empty() { "display".to_owned() } else { short };
-        let previous = if hdr {
+        let mut previous = if hdr {
             platform::hdr_default_profile(&display.device_name)
         } else {
             platform::profile_setup(&display.device_name).and_then(|s| s.default_profile)
         };
+        // A pass-through profile left behind by a run that didn't finish
+        // (the app was closed or killed mid-run) is no calibration to go
+        // back to: remove it, so a failed run leaves the display as before.
+        let mut leftover = None;
+        if let Some(name) = previous.as_deref().filter(|p| p.starts_with("colorprobe passthrough ")) {
+            let _ = platform::remove_profile_for(&display.device_name, name, hdr);
+            let _ = platform::uninstall_profile(name);
+            leftover = Some(name.to_owned());
+            previous = if hdr {
+                platform::hdr_default_profile(&display.device_name)
+            } else {
+                platform::profile_setup(&display.device_name).and_then(|s| s.default_profile)
+            };
+        }
         let mut flow = Flow {
             device: display.device_name.clone(),
             display_name: display.short_name(),
@@ -317,6 +331,9 @@ impl Flow {
         } else {
             let how = if flow.unmanaged { ", without Auto Color Management" } else { "" };
             let _ = writeln!(flow.report, "Calibrating {} to {}{how}", flow.display_name, describe(targets));
+        }
+        if let Some(name) = leftover {
+            let _ = writeln!(flow.report, "Removed {name}, left behind by a run that didn't finish.");
         }
         let _ = writeln!(flow.report, "Previous default profile: {}", flow.previous.as_deref().unwrap_or("none"));
         if steps.skip_baseline {

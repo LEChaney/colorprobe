@@ -261,6 +261,11 @@ impl Flow {
                 }
             }
         }
+        // On a display that has never had a profile set in Settings, Windows
+        // reads the system-wide list, and doesn't always act on changes made
+        // there. Settings switches a display to the user's own list when a
+        // profile is added; do the same, copying the associations over.
+        let switched = !hdr && platform::use_per_user_profiles(&display.device_name).unwrap_or(false);
         let stamp = timestamp();
         let short = display.friendly_name.trim().replace(|c: char| !c.is_ascii_alphanumeric(), "");
         let short = if short.is_empty() { "display".to_owned() } else { short };
@@ -317,6 +322,9 @@ impl Flow {
         } else {
             let how = if flow.unmanaged { ", without Auto Color Management" } else { "" };
             let _ = writeln!(flow.report, "Calibrating {} to {}{how}", flow.display_name, describe(targets));
+        }
+        if switched {
+            let _ = writeln!(flow.report, "Switched {} to your own profile list (\"Use my settings for this device\"), as Settings does.", flow.display_name);
         }
         let _ = writeln!(flow.report, "Previous default profile: {}", flow.previous.as_deref().unwrap_or("none"));
         if steps.skip_baseline {
@@ -423,7 +431,7 @@ impl Flow {
                 };
                 if let Err(e) = check_profile_applied(model, space, self.targets.tone, Xyz::from_array(col(white)), Xyz::from_array(col(gray))) {
                     if self.applied_retried {
-                        return Err(e);
+                        return Err(format!("{e}. {}", self.diagnosis()));
                     }
                     // Windows sometimes applies the correction only after the
                     // profile changes again: switch away and back, measure again.
@@ -504,6 +512,28 @@ impl Flow {
         };
         let (Some(white), Some(gray)) = (at(255), at(CHECK_GRAY)) else { return Ok(()) };
         check_profile_applied(model, space, self.targets.tone, white, gray)
+    }
+
+    /// What Windows says about the display, for a failure report.
+    fn diagnosis(&self) -> String {
+        let list = match platform::uses_per_user_profiles(&self.device) {
+            Some(true) => "your own profile list",
+            Some(false) => "the system-wide profile list",
+            None => "an unknown profile list",
+        };
+        let mhc2 = match platform::mhc2_capabilities(&self.device) {
+            Some(c) if c.supported => "says it supports MHC2 calibration",
+            Some(_) => "says it does NOT support MHC2 calibration in this mode",
+            None => "didn't say whether it supports MHC2 calibration",
+        };
+        let dxgi = match DisplaySources::read(&self.device).dxgi_match {
+            Some(DxgiSource::Mhc2Profile(p) | DxgiSource::ProfileMatrix(p) | DxgiSource::ProfileTableD50(p)) => {
+                format!("Windows reports the colors of {}", p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()))
+            }
+            Some(DxgiSource::Edid) => "Windows reports the monitor's own (EDID) colors".into(),
+            None => "Windows' reported colors match no profile".into(),
+        };
+        format!("For the record: the display uses {list}, its graphics driver {mhc2}, and {dxgi}")
     }
 
     /// Put the previous default profile back and remove what this run

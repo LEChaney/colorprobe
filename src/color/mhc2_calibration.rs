@@ -511,6 +511,21 @@ pub fn passthrough_profile() -> DisplayProfile {
     uncorrected_profile(&RgbSpace::srgb(), "colorprobe pass-through (temporary)")
 }
 
+/// A deliberately wrong profile, to see whether Windows applies a profile's
+/// matrix and curves at all: identity except that every curve is raised to
+/// `power` and the matrix scales each channel by `scale`.
+pub fn exaggerated_profile(power: f64, scale: [f64; 3], description: &str) -> DisplayProfile {
+    let mut profile = uncorrected_profile(&RgbSpace::srgb(), description);
+    profile.mhc2.matrix = mhc2_matrix(&Mat3::diagonal(scale));
+    for lut in &mut profile.mhc2.luts {
+        for v in lut.iter_mut() {
+            *v = v.powf(power);
+        }
+    }
+    profile.note = Some("{'Generator':'colorprobe','Purpose':'temporary, to test whether Windows applies profiles'}".into());
+    profile
+}
+
 /// A profile that only tells Windows which primaries and white the display
 /// has (`claimed`), and corrects nothing: identity matrix and curves.
 pub fn uncorrected_profile(claimed: &RgbSpace, description: &str) -> DisplayProfile {
@@ -813,5 +828,10 @@ mod tests {
         assert!((back.red.unwrap().x - p3.red.x).abs() < 0.002);
         assert_eq!(back.mhc2.unwrap().lut_size, LUT_SIZE as u32);
         assert!(crate::color::icc::IccProfile::parse(&passthrough_profile().to_bytes()).is_ok());
+        let test = exaggerated_profile(1.6, [1.0, 1.0, 0.6], "test");
+        assert!(crate::color::icc::IccProfile::parse(&test.to_bytes()).is_ok());
+        let mid = test.mhc2.luts[0][LUT_SIZE / 2];
+        assert!((mid - (0.5f64).powf(1.6)).abs() < 0.002, "{mid}");
+        assert_eq!(*test.mhc2.luts[2].last().unwrap(), 1.0);
     }
 }

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 
+mod apply_test;
 mod calibrate;
 mod display_test;
 mod preset_test;
@@ -192,6 +193,17 @@ enum Command {
         #[arg(long)]
         display: Option<String>,
     },
+    /// Test whether Windows applies MHC2 profiles on a display: installs two
+    /// deliberately wrong temporary profiles in turn (one darkens grays with
+    /// its curves, one tints white with its matrix), measures white and a mid
+    /// gray over time and after a reload, then puts the previous profile back.
+    ApplyTest {
+        #[arg(long)]
+        ccss: Option<PathBuf>,
+        /// The display to test (e.g. DISPLAY2, as `displays` lists it).
+        #[arg(long)]
+        display: String,
+    },
     /// Show what a display profile (.icc/.icm) contains: primaries, vcgt, MHC2.
     Profile {
         /// Path to the profile, or a file name in the Windows color folder.
@@ -263,6 +275,7 @@ fn main() -> Result<()> {
             calibrate::run(ccss.as_deref(), Targets { white, tone }, Steps { skip_baseline, adjust_white, target_nits: brightness }, display.as_deref())
         }
         Command::ReloadProfile { display } => reload_profile(&display),
+        Command::ApplyTest { ccss, display } => apply_test::run(ccss.as_deref(), &display),
         Command::ClearCurves { display } => clear_curves(&display),
         Command::PresetTest { preset, ccss, display } => preset_test::run(ccss.as_deref(), &preset, display.as_deref()),
         Command::Ramp { ccss, from, to, steps } => display_test::ramp(ccss.as_deref(), from, to, steps),

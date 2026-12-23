@@ -12,23 +12,36 @@
 //!   took using the 12 MHz clock. Precise for dark patches, but the wait can
 //!   be long when there is almost no light.
 //!
-//! This module picks between them per channel: measure in frequency mode
-//! first, then re-measure dim channels in period mode.
+//! The instrument picks between them per channel: count first, then time the
+//! edges of every channel whose count is too coarse. Nearly dark channels are
+//! counted for longer in between, because timing a channel that sees no
+//! light at all never finishes.
 //!
 //! The pure helper functions are separate from the code that talks to the
 //! device so they can be unit tested.
 
 use std::time::Duration;
 
-use super::protocol::{CLOCK_HZ, RawTriple};
+use super::protocol::CLOCK_HZ;
 
 /// Above this frequency a sensor is close to saturating (≈16 000 cd/m²
 /// according to ArgyllCMS). Readings this high are not trustworthy.
 pub const SATURATION_HZ: f64 = 250_000.0;
 
-/// A frequency-mode count below this is considered too coarse; that channel
-/// is re-measured in period mode.
-pub const MIN_GOOD_EDGES: u32 = 200;
+/// A count can be off by one edge. From this many on that hardly matters
+/// (0.05%); below, the channel is measured again in period mode.
+pub const EXACT_EDGES: u32 = 2000;
+
+/// Below this count a channel is dim: its edges are timed for longer, to
+/// average out noise.
+pub const DIM_EDGES: u32 = 200;
+
+/// Below this count it is unclear how dim a channel is, or whether it sees
+/// any light. It is counted again for longer.
+pub const FEW_EDGES: u32 = 3;
+
+/// Fewer edges than this in the longer count are too few to time.
+pub const MIN_TIMED_EDGES: u32 = 4;
 
 /// Settings for one measurement.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -113,9 +126,10 @@ pub fn edges_for_target(estimated_hz: f64, target_s: f64) -> u16 {
     clamped & !1
 }
 
-/// Which channels need a period-mode re-measurement after a frequency pass.
-pub fn dim_channels(counts: RawTriple) -> [bool; 3] {
-    counts.map(|c| c < MIN_GOOD_EDGES)
+/// A single edge can come from a sensor in the dark that happened to switch
+/// just then, so it isn't evidence of light.
+pub fn without_stray_edge(count: u32) -> u32 {
+    if count <= 1 { 0 } else { count }
 }
 
 #[cfg(test)]

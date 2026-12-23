@@ -33,8 +33,10 @@ use unlock::UnlockKey;
 
 /// Normal timeout for quick commands.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
-/// Status code the device returns when a period measurement saw no edges.
-const STATUS_NO_EDGES: u8 = 0x83;
+/// Status code the device returns when a period measurement took too long
+/// (about 11 s). One channel that sees no light is enough: then the others'
+/// results are lost too.
+const STATUS_TOO_LONG: u8 = 0x83;
 
 #[derive(Debug, Error)]
 pub enum DeviceError {
@@ -189,7 +191,7 @@ impl<T: Transport> Colorimeter<T> {
         Ok(protocol::parse_measurement(&reply))
     }
 
-    /// Period measurement. Returns `None` for channels that saw no edges at all.
+    /// Period measurement. `None` if any channel was too dark to finish.
     fn measure_period(
         &mut self,
         edges: [u16; 3],
@@ -203,7 +205,7 @@ impl<T: Transport> Colorimeter<T> {
         {
             Ok(reply) => Ok(Some(protocol::parse_measurement(&reply))),
             Err(TransportError::Protocol(protocol::ProtocolError::DeviceStatus {
-                status: STATUS_NO_EDGES,
+                status: STATUS_TOO_LONG,
                 ..
             })) => Ok(None),
             Err(e) => Err(e.into()),
@@ -227,40 +229,115 @@ impl<T: Transport> Colorimeter<T> {
     }
 
     fn read_sensors(&mut self, settings: &MeasureSettings) -> Result<SensorReading, DeviceError> {
-        let t = settings.integration.as_secs_f64();
         let counts = self.measure_frequency(settings.integration)?;
-        let mut hz = counts.map(|c| measure::frequency_mode_hz(c, t));
-        let mut methods = counts.map(|edges| ChannelMethod::Frequency { edges });
+        let frequency = |count: u32, time: Duration| {
+            (measure::frequency_mode_hz(count, time.as_secs_f64()), ChannelMethod::Frequency { edges: count })
+        };
+        let mut channels = counts.map(|c| frequency(c, settings.integration));
 
-        let dim = measure::dim_channels(counts);
-        if settings.adaptive && dim.iter().any(|&d| d) {
-            // Aim each dim channel at about max_dark_time, but never ask for
-            // fewer than 2 edges. A channel with zero edges is treated as
-            // ~1 Hz so the request stays bounded.
-            let target = settings.max_dark_time.as_secs_f64();
-            let edges: [u16; 3] =
-                std::array::from_fn(|i| measure::edges_for_target(hz[i].max(1.0), target));
-            let mask = (0..3).filter(|&i| dim[i]).fold(0u8, |m, i| m | (1 << i));
-            // Allow for our estimate being low by a generous margin.
-            let timeout = settings.max_dark_time * 4;
-            if let Some(ticks) = self.measure_period(edges, mask, timeout)? {
-                for i in (0..3).filter(|&i| dim[i]) {
-                    if ticks[i] > 0 {
-                        hz[i] = measure::period_mode_hz(edges[i], ticks[i]);
-                        methods[i] = ChannelMethod::Period {
-                            edges: edges[i],
-                            ticks: ticks[i],
-                        };
+        if settings.adaptive {
+            // A few edges say little about how dark a channel is. Count those
+            // channels again for longer, which also tells which of them see
+            // light at all.
+            let mut dark = [false; 3];
+            if counts.iter().any(|&c| c < measure::FEW_EDGES) {
+                let longer = self.measure_frequency(settings.max_dark_time)?;
+                for i in (0..3).filter(|&i| counts[i] < measure::FEW_EDGES) {
+                    channels[i] = frequency(measure::without_stray_edge(longer[i]), settings.max_dark_time);
+                    dark[i] = longer[i] < measure::MIN_TIMED_EDGES;
+                }
+            }
+            // Time the edges of every channel that sees light, but not enough
+            // for an exact count. Dark channels must stay out of this: one
+            // that never finishes spoils the others' results.
+            let timed: [bool; 3] = std::array::from_fn(|i| counts[i] < measure::EXACT_EDGES && !dark[i]);
+            if timed.contains(&true) {
+                let edges: [u16; 3] = std::array::from_fn(|i| {
+                    let time = if counts[i] < measure::DIM_EDGES { settings.max_dark_time } else { settings.integration };
+                    measure::edges_for_target(channels[i].0, time.as_secs_f64())
+                });
+                let mask = (0..3).filter(|&i| timed[i]).fold(0u8, |m, i| m | (1 << i));
+                // Allow for our estimate being low by a generous margin.
+                if let Some(ticks) = self.measure_period(edges, mask, settings.max_dark_time * 4)? {
+                    for i in (0..3).filter(|&i| timed[i] && ticks[i] > 0) {
+                        let method = ChannelMethod::Period { edges: edges[i], ticks: ticks[i] };
+                        channels[i] = (measure::period_mode_hz(edges[i], ticks[i]), method);
                     }
                 }
             }
         }
 
+        let hz = channels.map(|c| c.0);
+        let methods = channels.map(|c| c.1);
         let saturated = hz.iter().any(|&f| f > measure::SATURATION_HZ);
         Ok(SensorReading {
             hz,
             methods,
             saturated,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::CLOCK_HZ;
+
+    /// An instrument whose sensors see steady light: it answers as the real
+    /// one does, including giving up when a channel is too dark.
+    struct FakeInstrument {
+        hz: [f64; 3],
+    }
+
+    impl Transport for FakeInstrument {
+        fn exchange(&mut self, command: Command, request: &Packet, _: Duration) -> Result<Packet, TransportError> {
+            let mut reply = [0u8; protocol::PACKET_LEN];
+            reply[1] = command.major();
+            let values: [u32; 3] = match command {
+                Command::MeasureFrequency => {
+                    let ticks = u32::from_le_bytes(request[1..5].try_into().unwrap());
+                    self.hz.map(|f| (2.0 * f * f64::from(ticks) / CLOCK_HZ) as u32)
+                }
+                Command::MeasurePeriod => {
+                    let mut ticks = [0; 3];
+                    for i in (0..3).filter(|i| request[7] & (1 << i) != 0) {
+                        let edges = u16::from_le_bytes(request[1 + 2 * i..3 + 2 * i].try_into().unwrap());
+                        let time = f64::from(edges) / (2.0 * self.hz[i]);
+                        if time > 11.0 {
+                            let status = STATUS_TOO_LONG;
+                            return Err(protocol::ProtocolError::DeviceStatus { command, status }.into());
+                        }
+                        ticks[i] = (time * CLOCK_HZ).round() as u32;
+                    }
+                    ticks
+                }
+                other => panic!("unexpected {other:?}"),
+            };
+            for (i, v) in values.iter().enumerate() {
+                reply[2 + 4 * i..6 + 4 * i].copy_from_slice(&v.to_le_bytes());
+            }
+            Ok(reply)
+        }
+    }
+
+    fn read(hz: [f64; 3]) -> [f64; 3] {
+        Colorimeter::with_transport(FakeInstrument { hz }).read_sensors(&MeasureSettings::default()).unwrap().hz
+    }
+
+    #[test]
+    fn readings_are_exact_at_every_brightness() {
+        for hz in [[1.7, 1.3, 1.4], [18.7, 14.5, 14.7], [306.2, 336.4, 1083.7], [1871.3, 1449.2, 1471.1], [30_000.0, 9.3, 2.1]] {
+            for (got, want) in read(hz).iter().zip(hz) {
+                assert!((got / want - 1.0).abs() < 1e-3, "{hz:?}: {got} instead of {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dark_channel_does_not_spoil_the_others() {
+        let got = read([51.3, 7.7, 0.0]);
+        assert!((got[0] / 51.3 - 1.0).abs() < 1e-3 && (got[1] / 7.7 - 1.0).abs() < 1e-3, "{got:?}");
+        assert_eq!(got[2], 0.0);
+        assert_eq!(read([0.0; 3]), [0.0; 3]);
     }
 }

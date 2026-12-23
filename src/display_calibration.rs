@@ -964,6 +964,7 @@ impl Flow {
             }
             Phase::Primaries => {
                 let [black, r, g, b, white, grays @ ..] = readings else { return Err("missing readings".into()) };
+                let black = hdr::physical_black(*black);
                 let col = |p: &Xyz| [p.x - black.x, p.y - black.y, p.z - black.z];
                 let measured = Mat3::from_columns(col(r), col(g), col(b));
                 let (Some(model), Some(first)) = (self.hdr_model.clone(), self.first) else {
@@ -1178,7 +1179,7 @@ fn check_hdr_profile_applied(first: &Mat3, bare: &[Xyz; 3], now: &[Xyz; 3]) -> R
         .fold(0.0, f64::max);
     if expected > 0.02 && moved < expected / 5.0 {
         return Err(format!(
-            "Windows made the profile the HDR default but isn't applying it: the colors moved {:.1}% where the pass 1 profile should have moved them about {:.0}%. Some displays and drivers ignore MHC2 profiles              in HDR",
+            "Windows made the profile the HDR default but isn't applying it: the colors moved {:.1}% where the pass 1 profile should have moved them about {:.0}%. Some displays and drivers ignore MHC2 profiles in HDR",
             moved * 100.0,
             expected * 100.0
         ));

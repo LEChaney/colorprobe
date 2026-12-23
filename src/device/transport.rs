@@ -75,9 +75,12 @@ impl Transport for HidTransport {
         // bytes follow it.
         let mut out = [0u8; PACKET_LEN + 1];
         out[1..].copy_from_slice(request);
+        let mut reply = [0u8; PACKET_LEN];
+        // An answer that came after an earlier timeout must not pass for the
+        // answer to this request.
+        while self.device.read_timeout(&mut reply, 0)? > 0 {}
         self.device.write(&out)?;
 
-        let mut reply = [0u8; PACKET_LEN];
         let millis = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
         let n = self.device.read_timeout(&mut reply, millis)?;
         if n == 0 {

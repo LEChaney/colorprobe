@@ -46,8 +46,8 @@ impl Runner {
     pub(crate) fn show_and_measure_quietly(&mut self, color: PatchColor) -> Result<Xyz> {
         let color = self.shaper.as_ref().map_or(color, |s| PatchColor::Untagged8(s.convert(color)));
         let swap = swap_color_for(color, self.display.as_ref());
-        if !self.window.send(&Command::Color(swap)) {
-            bail!("the patch window closed");
+        if !self.window.show(swap) {
+            bail!("the patch window closed, or could not show the color");
         }
         std::thread::sleep(SETTLE);
         Ok(self.session.measure(&self.settings)?.xyz)

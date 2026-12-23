@@ -75,6 +75,8 @@ pub struct PatchProcess {
     child: Child,
     stdin: ChildStdin,
     reports: Receiver<Report>,
+    /// The color [`PatchProcess::show`] put on screen last.
+    last_shown: Option<SwapColor>,
 }
 
 impl PatchProcess {
@@ -107,7 +109,7 @@ impl PatchProcess {
             let _ = tx.send(Report::Closed);
             repaint();
         });
-        Ok(PatchProcess { child, stdin, reports })
+        Ok(PatchProcess { child, stdin, reports, last_shown: None })
     }
 
     /// Send a command; false if the window has gone.
@@ -117,6 +119,32 @@ impl PatchProcess {
 }
 
 impl PatchProcess {
+    /// Show `color` and wait until it is on screen. False if that didn't
+    /// happen within a few seconds, or the window has gone.
+    pub fn show(&mut self, color: SwapColor) -> bool {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        if self.last_shown == Some(color) {
+            return true;
+        }
+        if !self.send(&Command::Color(color)) {
+            return false;
+        }
+        let start = Instant::now();
+        while let Some(report) = self.recv_timeout(TIMEOUT.saturating_sub(start.elapsed())) {
+            match report {
+                Report::Shown(shown) => {
+                    self.last_shown = Some(shown);
+                    if shown == color {
+                        return true;
+                    }
+                }
+                Report::Closed => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Wait up to `timeout` for the next report.
     pub fn recv_timeout(&self, timeout: Duration) -> Option<Report> {
         self.reports.recv_timeout(timeout).ok()
@@ -170,6 +198,8 @@ pub struct Patch {
     process: Option<PatchProcess>,
     /// Last values sent, to avoid resending every frame.
     sent: Option<(SwapColor, String)>,
+    /// The color the window says it is showing.
+    shown: Option<SwapColor>,
     /// When the color on screen last changed (or the window moved to
     /// another display).
     changed_at: Option<Instant>,
@@ -205,7 +235,7 @@ impl Patch {
     /// true with the window closed: then another app shows the color.
     pub fn is_settled(&self) -> bool {
         !self.open
-            || (self.sent.as_ref().is_some_and(|(shown, _)| *shown == self.swap_color())
+            || (self.shown == Some(self.swap_color())
                 && self.changed_at.is_some_and(|t| t.elapsed() >= PATCH_SETTLE))
     }
 
@@ -280,6 +310,7 @@ impl Patch {
 
     fn reset_window_state(&mut self) {
         self.sent = None;
+        self.shown = None;
         self.monitor = None;
         self.display = None;
         self.profile = None;
@@ -296,6 +327,10 @@ impl Patch {
                     self.monitor = Some(name);
                     self.changed_at = Some(Instant::now());
                     self.display_checked = None;
+                }
+                Report::Shown(color) => {
+                    self.shown = Some(color);
+                    self.changed_at = Some(Instant::now());
                 }
                 Report::Fullscreen(on) => self.fullscreen = on,
                 Report::Error(e) => self.error = Some(format!("Patch window: {e}")),
@@ -333,13 +368,9 @@ impl Patch {
         if self.hold || self.sent.as_ref() == Some(&wanted) {
             return;
         }
-        let new_color = self.sent.as_ref().is_none_or(|(shown, _)| *shown != wanted.0);
         let Some(p) = &mut self.process else { return };
         let ok = p.send(&Command::Title(wanted.1.clone())) && p.send(&Command::Color(wanted.0));
         if ok {
-            if new_color {
-                self.changed_at = Some(Instant::now());
-            }
             self.sent = Some(wanted);
         }
     }
@@ -355,7 +386,7 @@ mod tests {
         let shown = |color, ago| Patch {
             open: true,
             color: PatchColor::Untagged8([10, 20, 30]),
-            sent: Some((swap_color_for(color, None), String::new())),
+            shown: Some(swap_color_for(color, None)),
             changed_at: Instant::now().checked_sub(ago),
             ..Patch::default()
         };

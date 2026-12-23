@@ -30,6 +30,9 @@ use super::patch_protocol::{Command, Report, SwapColor};
 /// Two clicks closer together than this are a double-click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
+/// How long to wait before drawing again when the screen wasn't ready.
+const RETRY: Duration = Duration::from_millis(20);
+
 /// Entry point for `colorprobe patch-window`.
 pub fn run() -> Result<()> {
     // While a patch is up, the screen must not go to sleep mid-measurement.
@@ -64,6 +67,8 @@ struct PatchApp {
     window: Option<Arc<Window>>,
     gpu: Option<Gpu>,
     color: Option<SwapColor>,
+    /// The color last handed to the screen.
+    shown: Option<SwapColor>,
     title: String,
     monitor: Option<String>,
     last_click: Option<Instant>,
@@ -176,10 +181,16 @@ impl ApplicationHandler<Command> for PatchApp {
             }
             WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => self.check_monitor(),
             WindowEvent::RedrawRequested => {
-                if let (Some(gpu), Some(color)) = (&mut self.gpu, self.color)
-                    && let Err(e) = gpu.draw(color) {
-                        report(&Report::Error(e.to_string()));
+                let (Some(gpu), Some(color)) = (&mut self.gpu, self.color) else { return };
+                if gpu.draw(color) {
+                    if self.shown.replace(color) != Some(color) {
+                        report(&Report::Shown(color));
                     }
+                } else {
+                    // The old color is still up: keep trying.
+                    std::thread::sleep(RETRY);
+                    self.redraw();
+                }
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -296,7 +307,9 @@ impl Gpu {
         }
     }
 
-    fn draw(&mut self, color: SwapColor) -> Result<()> {
+    /// Show `color`. False if the screen wasn't ready for a new frame, as
+    /// happens while Windows changes the display's mode or profile.
+    fn draw(&mut self, color: SwapColor) -> bool {
         self.ensure_mode(color);
         let clear = match color {
             SwapColor::Srgb8([r, g, b]) => [r, g, b].map(|v| f64::from(v) / 255.0),
@@ -308,9 +321,9 @@ impl Gpu {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
-                return Ok(());
+                return false;
             }
-            _ => return Ok(()),
+            _ => return false,
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -336,6 +349,6 @@ impl Gpu {
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
-        Ok(())
+        true
     }
 }

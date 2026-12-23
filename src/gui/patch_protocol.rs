@@ -9,7 +9,8 @@
 //! `title <text>`, `fullscreen 1`, `quit`.
 //!
 //! Window → app: `ready <scrgb supported 0/1> <adapter name>`,
-//! `monitor \\.\DISPLAY1`, `fullscreen 0`, `closed`, `error <text>`.
+//! `monitor \\.\DISPLAY1`, `shown srgb8 255 0 0`, `fullscreen 0`, `closed`,
+//! `error <text>`.
 
 /// The exact pixel value to put in the swapchain.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,6 +37,8 @@ pub enum Report {
     Ready { scrgb_supported: bool, adapter: String },
     /// The window is now mostly on this monitor (GDI name).
     Monitor(String),
+    /// This color has been handed to the screen.
+    Shown(SwapColor),
     Fullscreen(bool),
     /// The user closed the window.
     Closed,
@@ -62,11 +65,27 @@ fn rest(line: &str) -> String {
     line.trim().split_once(' ').map(|(_, r)| r.trim().to_owned()).unwrap_or_default()
 }
 
+impl SwapColor {
+    fn to_words(self) -> String {
+        match self {
+            SwapColor::Srgb8([r, g, b]) => format!("srgb8 {r} {g} {b}"),
+            SwapColor::ScRgb([r, g, b]) => format!("scrgb {r} {g} {b}"),
+        }
+    }
+
+    fn parse(mut words: std::str::SplitWhitespace<'_>) -> Option<SwapColor> {
+        match words.next()? {
+            "srgb8" => parse_three(words).map(SwapColor::Srgb8),
+            "scrgb" => parse_three(words).map(SwapColor::ScRgb),
+            _ => None,
+        }
+    }
+}
+
 impl Command {
     pub fn to_line(&self) -> String {
         match self {
-            Command::Color(SwapColor::Srgb8([r, g, b])) => format!("color srgb8 {r} {g} {b}"),
-            Command::Color(SwapColor::ScRgb([r, g, b])) => format!("color scrgb {r} {g} {b}"),
+            Command::Color(c) => format!("color {}", c.to_words()),
             Command::Title(t) => format!("title {}", t.replace('\n', " ")),
             Command::Fullscreen(on) => format!("fullscreen {}", u8::from(*on)),
             Command::Quit => "quit".into(),
@@ -76,11 +95,7 @@ impl Command {
     pub fn parse(line: &str) -> Option<Command> {
         let mut it = line.split_whitespace();
         match it.next()? {
-            "color" => match it.next()? {
-                "srgb8" => parse_three(it).map(|c| Command::Color(SwapColor::Srgb8(c))),
-                "scrgb" => parse_three(it).map(|c| Command::Color(SwapColor::ScRgb(c))),
-                _ => None,
-            },
+            "color" => SwapColor::parse(it).map(Command::Color),
             "title" => Some(Command::Title(rest(line))),
             "fullscreen" => parse_bool(it.next()).map(Command::Fullscreen),
             "quit" => Some(Command::Quit),
@@ -94,6 +109,7 @@ impl Report {
         match self {
             Report::Ready { scrgb_supported, adapter } => format!("ready {} {adapter}", u8::from(*scrgb_supported)),
             Report::Monitor(name) => format!("monitor {name}"),
+            Report::Shown(c) => format!("shown {}", c.to_words()),
             Report::Fullscreen(on) => format!("fullscreen {}", u8::from(*on)),
             Report::Closed => "closed".into(),
             Report::Error(e) => format!("error {}", e.replace('\n', " ")),
@@ -109,6 +125,7 @@ impl Report {
                 Some(Report::Ready { scrgb_supported, adapter })
             }
             "monitor" => Some(Report::Monitor(rest(line))),
+            "shown" => SwapColor::parse(it).map(Report::Shown),
             "fullscreen" => parse_bool(it.next()).map(Report::Fullscreen),
             "closed" => Some(Report::Closed),
             "error" => Some(Report::Error(rest(line))),
@@ -142,6 +159,8 @@ mod tests {
                 adapter: "NVIDIA GeForce RTX 4080".into(),
             },
             Report::Monitor(r"\\.\DISPLAY2".into()),
+            Report::Shown(SwapColor::Srgb8([1, 2, 3])),
+            Report::Shown(SwapColor::ScRgb([1.2249, -0.042, 0.0])),
             Report::Fullscreen(false),
             Report::Closed,
             Report::Error("no adapter".into()),

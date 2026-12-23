@@ -90,10 +90,10 @@ fn sub(a: Xyz, b: Xyz) -> [f64; 3] {
     [a.x - b.x, a.y - b.y, a.z - b.z]
 }
 
-/// A black reading that isn't light. Near black the instrument returns a
-/// fixed noise value (about 0.074 cd/m² with impossible X and Z) instead of
-/// a measurement; subtracting it would tint every dark gray. An OLED's black
-/// is effectively zero, so use that.
+/// A black reading that isn't light: so dim that only one of the three
+/// sensors noticed anything, which gives an impossible color. Subtracting it
+/// would tint every dark gray. An OLED's black is effectively zero, so use
+/// that.
 pub fn physical_black(b: Xyz) -> Xyz {
     if b.y < 0.2 && (b.x.min(b.z) < 0.0 || b.x > 2.0 * b.y) { Xyz::new(0.0, 0.0, 0.0) } else { b }
 }

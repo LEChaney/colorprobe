@@ -505,6 +505,126 @@ pub fn keep_display_awake() {
     }
 }
 
+fn hwnd(window: isize) -> windows::Win32::Foundation::HWND {
+    windows::Win32::Foundation::HWND(window as *mut _)
+}
+
+pub fn exclude_from_peek(window: isize) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_EXCLUDED_FROM_PEEK, DwmSetWindowAttribute};
+    let yes: i32 = 1;
+    // SAFETY: the pointer and size describe `yes`. Failing is harmless.
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd(window), DWMWA_EXCLUDED_FROM_PEEK, (&raw const yes).cast(), size_of::<i32>() as u32);
+    }
+}
+
+pub fn bring_back(window: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_TOPMOST, IsIconic, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        ShowWindowAsync,
+    };
+    let window = hwnd(window);
+    // SAFETY: plain calls on a window handle; a stale one only fails.
+    unsafe {
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindowAsync(window, SW_SHOWNOACTIVATE);
+        }
+        let flags = SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+    }
+}
+
+pub fn what_covers(window: isize) -> Option<String> {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
+    use windows::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop};
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetClientRect, IsIconic, WindowFromPoint};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+
+    /// The share of the window left out at each edge.
+    const EDGE: f64 = 0.15;
+    /// Points checked across and down.
+    const POINTS: i32 = 7;
+
+    let window = hwnd(window);
+    // SAFETY: plain queries; every pointer is to a local of the right type.
+    unsafe {
+        // The lock screen and administrator prompts are on a desktop of
+        // their own, which ordinary programs can't open.
+        match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) {
+            Ok(desktop) => {
+                let _ = CloseDesktop(desktop);
+            }
+            Err(_) => return Some("behind the lock screen or an administrator prompt".into()),
+        }
+        if IsIconic(window).as_bool() {
+            return Some("minimized".into());
+        }
+        let mut cloaked = 0u32;
+        let size = size_of::<u32>() as u32;
+        if DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size).is_ok() && cloaked != 0 {
+            return Some("on another virtual desktop".into());
+        }
+        let (mut area, mut corner) = (RECT::default(), POINT::default());
+        if GetClientRect(window, &mut area).is_err() || !ClientToScreen(window, &mut corner).as_bool() {
+            return None;
+        }
+        let along = |length: i32, i: i32| {
+            let share = EDGE + (1.0 - 2.0 * EDGE) * f64::from(i) / f64::from(POINTS - 1);
+            (f64::from(length) * share) as i32
+        };
+        for (i, j) in (0..POINTS).flat_map(|i| (0..POINTS).map(move |j| (i, j))) {
+            let point = POINT { x: corner.x + along(area.right, i), y: corner.y + along(area.bottom, j) };
+            if MonitorFromPoint(point, MONITOR_DEFAULTTONULL).is_invalid() {
+                continue;
+            }
+            let above = GetAncestor(WindowFromPoint(point), GA_ROOT);
+            if above != window {
+                return Some(format!("behind {}", program_of(above)));
+            }
+        }
+    }
+    None
+}
+
+/// The program a window belongs to, in words. Not the window's title, which
+/// may be private.
+fn program_of(window: windows::Win32::Foundation::HWND) -> String {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    use windows::core::PWSTR;
+
+    let mut path = [0u16; 512];
+    let mut length = path.len() as u32;
+    // SAFETY: `length` says how much room `path` has; the handle is closed.
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(window, Some(&mut id));
+        if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) {
+            let found = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length);
+            let _ = CloseHandle(process);
+            if found.is_err() {
+                length = 0;
+            }
+        } else {
+            length = 0;
+        }
+    }
+    let path = String::from_utf16_lossy(&path[..length as usize]);
+    let name = path.rsplit('\\').next().unwrap_or_default().trim_end_matches(".exe");
+    match name.to_ascii_lowercase().as_str() {
+        "" => "another window".into(),
+        "startmenuexperiencehost" | "searchhost" | "searchapp" => "the Start menu".into(),
+        "explorer" => "Alt+Tab, the desktop or File Explorer".into(),
+        "shellexperiencehost" | "shellhost" => "a Windows notification or panel".into(),
+        _ => name.to_owned(),
+    }
+}
+
 /// The default profile in the per-user and the system-wide scope.
 pub fn defaults_by_scope(device_name: &str) -> (Option<String>, Option<String>) {
     use windows::Win32::UI::ColorSystem::WCS_PROFILE_MANAGEMENT_SCOPE_SYSTEM_WIDE;

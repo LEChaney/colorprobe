@@ -276,6 +276,11 @@ impl<T: Transport> Colorimeter<T> {
             }
         }
 
+        // Was the light the same before, during and after?
+        let after = self.measure_frequency(settings.integration)?;
+        let time = settings.integration.as_secs_f64();
+        let steady = (0..3).all(|i| [counts[i], after[i]].iter().all(|&c| measure::count_agrees(c, time, channels[i].0)));
+
         let hz = channels.map(|c| c.0);
         let methods = channels.map(|c| c.1);
         let saturated = hz.iter().any(|&f| f > measure::SATURATION_HZ);
@@ -283,6 +288,7 @@ impl<T: Transport> Colorimeter<T> {
             hz,
             methods,
             saturated,
+            steady,
         })
     }
 }
@@ -296,10 +302,16 @@ mod tests {
     /// one does, including giving up when a channel is too dark.
     struct FakeInstrument {
         hz: [f64; 3],
+        /// From this command on, the light is ten times dimmer.
+        dims_at: u32,
     }
 
     impl Transport for FakeInstrument {
         fn exchange(&mut self, command: Command, request: &Packet, _: Duration) -> Result<Packet, TransportError> {
+            if self.dims_at == 0 {
+                self.hz = self.hz.map(|f| f / 10.0);
+            }
+            self.dims_at = self.dims_at.wrapping_sub(1);
             let mut reply = [0u8; protocol::PACKET_LEN];
             reply[1] = command.major();
             let values: [u32; 3] = match command {
@@ -329,8 +341,23 @@ mod tests {
         }
     }
 
+    fn read_dimming(hz: [f64; 3], dims_at: u32) -> SensorReading {
+        let instrument = FakeInstrument { hz, dims_at };
+        Colorimeter::with_transport(instrument).read_sensors(&MeasureSettings::default()).unwrap()
+    }
+
     fn read(hz: [f64; 3]) -> [f64; 3] {
-        Colorimeter::with_transport(FakeInstrument { hz }).read_sensors(&MeasureSettings::default()).unwrap().hz
+        let reading = read_dimming(hz, u32::MAX);
+        assert!(reading.steady, "{hz:?}");
+        reading.hz
+    }
+
+    #[test]
+    fn a_change_of_light_during_the_reading_is_noticed() {
+        // Count, time the edges, count again: the light changes before the second or third.
+        for dims_at in [1, 2] {
+            assert!(!read_dimming([500.0, 400.0, 400.0], dims_at).steady);
+        }
     }
 
     #[test]

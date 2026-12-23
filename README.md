@@ -252,6 +252,12 @@ A measurement goes like this:
    whites, dominant wavelength and purity for colors, gamut membership, and
    the comparison with the requested color, worded for the display's mode.
 
+People can keep using the computer during a run. If anything hides the middle of
+the patch window (the Start menu, Alt+Tab, another window, the lock screen), the
+run pauses, says why, and measures that color again once the patch is back. A
+reading is also repeated once if the light changes while it is taken. Windows
+that let clicks through, such as screen dimmers, can't be noticed.
+
 ### Accuracy check
 
 On the Display Pro HL, colorprobe's readings were compared with ArgyllCMS

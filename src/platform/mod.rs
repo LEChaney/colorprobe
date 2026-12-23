@@ -675,6 +675,40 @@ pub fn keep_display_awake() {
     windows::keep_display_awake();
 }
 
+/// Keep a window visible while the taskbar shows a preview of another one
+/// ("Peek"), which otherwise hides every other window for the moment.
+pub fn exclude_from_peek(window: isize) {
+    #[cfg(windows)]
+    windows::exclude_from_peek(window);
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+/// Where a window is if its middle can't be seen right now: "minimized" or
+/// "behind the Start menu". `None` if it is in plain sight. The outer edges are ignored, so a taskbar doesn't count.
+///
+/// Windows that let clicks through, such as screen dimmers, go unnoticed.
+pub fn what_covers(window: isize) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::what_covers(window)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// Put a window back above the others, also if it was minimized, without
+/// taking the keyboard away from the app in use.
+pub fn bring_back(window: isize) {
+    #[cfg(windows)]
+    windows::bring_back(window);
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
 /// The display with this GDI device name, if known.
 pub fn display_named(device_name: &str) -> Option<DisplayInfo> {
     displays().into_iter().find(|d| d.device_name.eq_ignore_ascii_case(device_name))

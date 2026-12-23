@@ -97,6 +97,8 @@ pub struct SensorReading {
     pub methods: [ChannelMethod; 3],
     /// True when any channel was near saturation.
     pub saturated: bool,
+    /// Whether the light stayed the same during the reading.
+    pub steady: bool,
 }
 
 /// Integration time in 12 MHz clock ticks.
@@ -110,6 +112,14 @@ pub fn duration_to_ticks(d: Duration) -> u32 {
 /// per cycle of the square wave — hence the factor ½.
 pub fn frequency_mode_hz(edges: u32, integration_s: f64) -> f64 {
     0.5 * f64::from(edges) / integration_s
+}
+
+/// Does a count agree with the frequency measured around the same time? A
+/// flickering screen makes counts vary by a few percent, and a count can
+/// always be off by an edge or two.
+pub fn count_agrees(edges: u32, integration_s: f64, hz: f64) -> bool {
+    let expected = 2.0 * hz * integration_s;
+    (f64::from(edges) - expected).abs() <= 2.0 + 0.05 * expected
 }
 
 /// Period-mode result to Hz: `edges` edges took `ticks` clock ticks.

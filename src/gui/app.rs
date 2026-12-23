@@ -104,6 +104,11 @@ pub struct CheckRun {
     /// Wait for the display to settle after changing the patch.
     pub measure_after: Instant,
     pub waiting: bool,
+    /// Light that varies even when a color is measured again is the screen's
+    /// own flicker: no reason to repeat any more readings.
+    pub flickers: bool,
+    /// This step's reading was already repeated because the light varied.
+    pub varied: bool,
     /// The display's color mode during the check, if known.
     pub mode: Option<ColorMode>,
     /// Don't measure until Windows uses this profile (calibration), and give
@@ -163,6 +168,12 @@ pub struct App {
     pub white_reference: Option<Xyz>,
 
     pending: Option<(u64, Purpose)>,
+    /// When the pending reading was asked for.
+    measuring_since: Instant,
+    /// A reading that has just arrived: when, its tag, and what it is.
+    arrived: Option<(Instant, u64, Measurement)>,
+    /// Readings this calibration had to repeat.
+    repeated: usize,
     next_tag: u64,
     pub check: Option<CheckRun>,
     pub last_check: Option<DisplayCheck>,
@@ -271,6 +282,9 @@ impl App {
             probes: Vec::new(),
             white_reference: None,
             pending: None,
+            measuring_since: Instant::now(),
+            arrived: None,
+            repeated: 0,
             next_tag: 1,
             check: None,
             last_check: None,
@@ -384,6 +398,7 @@ impl App {
         let tag = self.next_tag;
         self.next_tag += 1;
         self.pending = Some((tag, purpose));
+        self.measuring_since = Instant::now();
         self.error = None;
         self.worker.send(match purpose {
             Purpose::Ambient => Request::MeasureAmbient { tag },
@@ -437,6 +452,7 @@ impl App {
         match display_calibration::Flow::start(&display, self.cal_targets, self.cal_steps) {
             Ok((flow, batch)) => {
                 self.display_cal = Some(flow);
+                self.repeated = 0;
                 self.display_cal_report = None;
                 self.start_run(RunKind::Calibrate, batch.patches, batch.settle_first, Some(display.mode));
                 if let Some(run) = self.check.as_mut() {
@@ -474,7 +490,11 @@ Cancelled: the previous profile is the default again.", flow.report());
                 }
             }
             Ok(None) => {
-                let report = format!("Spectral correction: {correction}\n{}", flow.report());
+                let repeated = match self.repeated {
+                    0 => String::new(),
+                    n => format!("\nReadings repeated because the patch was covered or the light changed: {n}\n"),
+                };
+                let report = format!("Spectral correction: {correction}\n{}{repeated}", flow.report());
                 if let Some(path) = flow.final_profile_path() {
                     let txt = path.with_extension("txt");
                     if std::fs::write(&txt, &report).is_ok() {
@@ -582,6 +602,8 @@ Cancelled: the previous profile is the default again.", flow.report());
             results: Vec::new(),
             measure_after: Instant::now() + settle,
             waiting: false,
+            flickers: false,
+            varied: false,
             mode,
             wait_profile: None,
         });
@@ -823,7 +845,7 @@ Cancelled: the previous profile is the default again.", flow.report());
                 }
                 Event::Locked { identity } => self.device = DeviceState::Locked(identity),
                 Event::CalibrationChanged(c) => self.calibration = Some(c),
-                Event::Measured { tag, measurement } => self.on_measured(tag, measurement),
+                Event::Measured { tag, measurement } => self.arrived = Some((Instant::now(), tag, measurement)),
                 Event::Failed { tag, message } => {
                     if tag.is_some() && self.pending.map(|p| p.0) == tag {
                         self.pending = None;
@@ -842,6 +864,45 @@ Cancelled: the previous profile is the default again.", flow.report());
                 }
             }
         }
+    }
+
+    /// Use a reading that has arrived, unless something was in front of the
+    /// patch or the light changed: then measure the same color again.
+    fn take_reading(&mut self, ctx: &egui::Context) {
+        let Some((at, tag, measurement)) = self.arrived else { return };
+        let of_patch = self.patch.open && matches!(self.pending, Some((_, Purpose::Probe { .. } | Purpose::CheckStep)));
+        if of_patch && at.elapsed() < super::patch::COVER_NOTICE {
+            ctx.request_repaint_after(super::patch::COVER_NOTICE);
+            return;
+        }
+        self.arrived = None;
+        if of_patch && (self.patch.covered_since(self.measuring_since) || self.light_varied(&measurement)) {
+            match self.pending.take() {
+                Some((_, Purpose::CheckStep)) => {
+                    self.repeated += 1;
+                    if let Some(run) = self.check.as_mut() {
+                        run.waiting = false;
+                    }
+                }
+                _ => self.probe_queued = true,
+            }
+            return;
+        }
+        self.on_measured(tag, measurement);
+    }
+
+    /// In a run: did the light change during this reading in a way that
+    /// measuring once more could fix?
+    fn light_varied(&mut self, measurement: &Measurement) -> bool {
+        // While white is being adjusted, the light changes on purpose.
+        let adjusting = self.display_cal.as_ref().is_some_and(|f| f.white_balance().is_some());
+        let Some(run) = self.check.as_mut() else { return false };
+        if measurement.reading.steady || adjusting || run.flickers {
+            return false;
+        }
+        run.flickers = run.varied;
+        run.varied = true;
+        !run.flickers
     }
 
     fn on_measured(&mut self, tag: u64, measurement: Measurement) {
@@ -886,6 +947,7 @@ Cancelled: the previous profile is the default again.", flow.report());
         run.results.push(xyz);
         run.step += 1;
         run.waiting = false;
+        run.varied = false;
         if run.step < run.steps.len() {
             self.patch.color = run.steps[run.step].1;
             run.measure_after = Instant::now() + super::patch::PATCH_SETTLE;
@@ -1122,6 +1184,10 @@ Cancelled: the previous profile is the default again.", flow.report());
             }
             return;
         };
+        if let Some(by) = &self.patch.covered {
+            ui.colored_label(Color32::from_rgb(230, 160, 40), format!("⏸ Paused: the patch is {by}"))
+                .on_hover_text("The run goes on by itself when the patch is visible again, and repeats the color it was measuring.");
+        }
         let total = run.steps.len().max(1);
         let what = if self.display_cal.is_some() { "Calibrating" } else { "Measuring" };
         let name = run.steps.get(run.step).map_or("", |s| s.0.as_str());
@@ -1234,11 +1300,13 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.handle_events();
         let ctx = ui.ctx().clone();
+        self.take_reading(&ctx);
         self.tick(&ctx);
         let runs_converted = self.check.as_ref().is_none_or(|run| matches!(run.kind, RunKind::Accuracy(_)));
         self.patch.convert = self.convert_with_profile && runs_converted;
         // Don't change the color under a display reading in progress.
         self.patch.hold = matches!(self.pending, Some((_, Purpose::Probe { .. } | Purpose::CheckStep)));
+        self.patch.guard = self.check.is_some() || self.display_cal.is_some();
         self.patch.update(&ctx);
         if self.displays_checked.elapsed() > Duration::from_secs(3) {
             self.displays = platform::displays();

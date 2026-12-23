@@ -18,7 +18,7 @@ use colorprobe::explain::accuracy::{self, SpaceResult, TestSpace};
 use colorprobe::explain::color_source::{self, DisplaySources};
 use colorprobe::explain::display_check::{self, DisplayCheck, NATIVE_STEPS};
 use colorprobe::explain::reading::{Context, Insight};
-use colorprobe::gui::patch::{AppProfile, PatchProcess, swap_color_for};
+use colorprobe::gui::patch::{AppProfile, COVER_NOTICE, PatchProcess, swap_color_for};
 use colorprobe::gui::patch_protocol::{Command, Report};
 use colorprobe::platform::{self, ColorMode, DisplayInfo};
 use colorprobe::session::{Session, UnlockPolicy};
@@ -49,8 +49,21 @@ impl Runner {
         if !self.window.show(swap) {
             bail!("the patch window closed, or could not show the color");
         }
-        std::thread::sleep(SETTLE);
-        Ok(self.session.measure(&self.settings)?.xyz)
+        loop {
+            std::thread::sleep(SETTLE);
+            if !self.window.undisturbed() {
+                if let Some(by) = self.window.covered() {
+                    eprintln!("  Paused: the patch is {by}");
+                }
+                continue;
+            }
+            let measured = self.session.measure(&self.settings)?;
+            std::thread::sleep(COVER_NOTICE);
+            if self.window.undisturbed() {
+                return Ok(measured.xyz);
+            }
+            eprintln!("  Something covered the patch: measuring it again");
+        }
     }
 }
 
@@ -78,6 +91,7 @@ impl Runner {
         }
         let display = monitor.as_deref().and_then(platform::display_named);
         window.send(&Command::Fullscreen(true));
+        window.send(&Command::Guard(true));
         std::thread::sleep(Duration::from_secs(2));
 
         println!(

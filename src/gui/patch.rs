@@ -28,6 +28,9 @@ use super::patch_protocol::{Command, Report, SwapColor};
 const DISPLAY_REFRESH: Duration = Duration::from_secs(2);
 /// Time for the screen to settle after a color change, before measuring it.
 pub const PATCH_SETTLE: Duration = Duration::from_millis(800);
+/// How long after a reading to wait for word that something covered the
+/// patch, which the window only notices with a small delay.
+pub const COVER_NOTICE: Duration = Duration::from_millis(100);
 
 /// Handy 8-bit presets: label and value.
 pub const PRESETS_8BIT: &[(&str, [u8; 3])] = &[
@@ -77,6 +80,9 @@ pub struct PatchProcess {
     reports: Receiver<Report>,
     /// The color [`PatchProcess::show`] put on screen last.
     last_shown: Option<SwapColor>,
+    /// What [`PatchProcess::undisturbed`] was told last.
+    covered: Option<String>,
+    was_covered: bool,
 }
 
 impl PatchProcess {
@@ -109,7 +115,7 @@ impl PatchProcess {
             let _ = tx.send(Report::Closed);
             repaint();
         });
-        Ok(PatchProcess { child, stdin, reports, last_shown: None })
+        Ok(PatchProcess { child, stdin, reports, last_shown: None, covered: None, was_covered: false })
     }
 
     /// Send a command; false if the window has gone.
@@ -131,6 +137,7 @@ impl PatchProcess {
         }
         let start = Instant::now();
         while let Some(report) = self.recv_timeout(TIMEOUT.saturating_sub(start.elapsed())) {
+            self.note(&report);
             match report {
                 Report::Shown(shown) => {
                     self.last_shown = Some(shown);
@@ -143,6 +150,30 @@ impl PatchProcess {
             }
         }
         false
+    }
+
+    fn note(&mut self, report: &Report) {
+        match report {
+            Report::Covered(by) => {
+                self.covered = Some(by.clone());
+                self.was_covered = true;
+            }
+            Report::Clear => self.covered = None,
+            _ => {}
+        }
+    }
+
+    /// Has the patch been in plain sight since this was last asked?
+    pub fn undisturbed(&mut self) -> bool {
+        while let Ok(report) = self.reports.try_recv() {
+            self.note(&report);
+        }
+        !std::mem::replace(&mut self.was_covered, self.covered.is_some())
+    }
+
+    /// What hides the patch, as far as the window has said.
+    pub fn covered(&self) -> Option<&str> {
+        self.covered.as_deref()
     }
 
     /// Wait up to `timeout` for the next report.
@@ -205,6 +236,13 @@ pub struct Patch {
     changed_at: Option<Instant>,
     /// A reading is in progress: keep the color as it is until it is done.
     pub hold: bool,
+    /// What hides the patch right now.
+    pub covered: Option<String>,
+    /// When something last hid it (still does, or just stopped).
+    covered_at: Option<Instant>,
+    /// A run is going on: the window should put itself back if hidden.
+    pub guard: bool,
+    guard_sent: bool,
     /// GDI name of the monitor the window is on.
     monitor: Option<String>,
     /// How Windows treats that monitor.
@@ -236,7 +274,15 @@ impl Patch {
     pub fn is_settled(&self) -> bool {
         !self.open
             || (self.shown == Some(self.swap_color())
-                && self.changed_at.is_some_and(|t| t.elapsed() >= PATCH_SETTLE))
+                && self.changed_at.is_some_and(|t| t.elapsed() >= PATCH_SETTLE)
+                && self.covered.is_none()
+                && self.covered_at.is_none_or(|t| t.elapsed() >= PATCH_SETTLE))
+    }
+
+    /// Has anything hidden the patch since `start`?
+    pub fn covered_since(&mut self, start: Instant) -> bool {
+        self.read_reports();
+        self.open && (self.covered.is_some() || self.covered_at.is_some_and(|t| t >= start))
     }
 
     /// Is the patch on a display whose colors Windows leaves alone?
@@ -311,6 +357,9 @@ impl Patch {
     fn reset_window_state(&mut self) {
         self.sent = None;
         self.shown = None;
+        self.covered = None;
+        self.covered_at = None;
+        self.guard_sent = false;
         self.monitor = None;
         self.display = None;
         self.profile = None;
@@ -331,6 +380,14 @@ impl Patch {
                 Report::Shown(color) => {
                     self.shown = Some(color);
                     self.changed_at = Some(Instant::now());
+                }
+                Report::Covered(by) => {
+                    self.covered = Some(by);
+                    self.covered_at = Some(Instant::now());
+                }
+                Report::Clear => {
+                    self.covered = None;
+                    self.covered_at = Some(Instant::now());
                 }
                 Report::Fullscreen(on) => self.fullscreen = on,
                 Report::Error(e) => self.error = Some(format!("Patch window: {e}")),
@@ -363,6 +420,12 @@ impl Patch {
     }
 
     fn send_changes(&mut self) {
+        if self.guard != self.guard_sent
+            && let Some(p) = &mut self.process
+            && p.send(&Command::Guard(self.guard))
+        {
+            self.guard_sent = self.guard;
+        }
         let how = if self.is_converting() { ", converted with the display's profile" } else { "" };
         let wanted = (self.swap_color(), format!("colorprobe patch — {}{how}", self.color.label()));
         if self.hold || self.sent.as_ref() == Some(&wanted) {
@@ -394,6 +457,11 @@ mod tests {
         assert!(!shown(color, PATCH_SETTLE / 2).is_settled());
         // The window still shows the previous color.
         assert!(!shown(PatchColor::Untagged8([255; 3]), PATCH_SETTLE * 2).is_settled());
+        // Something is in front of it, or was a moment ago.
+        let covered = Patch { covered: Some("behind a window".into()), ..shown(color, PATCH_SETTLE) };
+        assert!(!covered.is_settled());
+        let just_cleared = Patch { covered_at: Some(Instant::now()), ..shown(color, PATCH_SETTLE) };
+        assert!(!just_cleared.is_settled());
         // No patch window: another app shows the color.
         assert!(Patch::default().is_settled());
     }

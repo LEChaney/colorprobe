@@ -15,6 +15,7 @@
 
 use std::io::{BufRead, Write};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -70,6 +71,8 @@ struct PatchApp {
     /// The color last handed to the screen.
     shown: Option<SwapColor>,
     title: String,
+    /// A run is measuring the patch (shared with the watching thread).
+    guarded: Arc<AtomicBool>,
     monitor: Option<String>,
     last_click: Option<Instant>,
 }
@@ -145,6 +148,7 @@ impl ApplicationHandler<Command> for PatchApp {
                 return;
             }
         }
+        watch(&window, self.guarded.clone());
         self.window = Some(window);
         self.check_monitor();
     }
@@ -162,6 +166,12 @@ impl ApplicationHandler<Command> for PatchApp {
                 }
             }
             Command::Fullscreen(on) => self.set_fullscreen(on),
+            Command::Guard(on) => {
+                self.guarded.store(on, Ordering::Relaxed);
+                if let Some(w) = &self.window {
+                    w.set_cursor_visible(!on);
+                }
+            }
             Command::Quit => event_loop.exit(),
         }
     }
@@ -219,6 +229,38 @@ impl ApplicationHandler<Command> for PatchApp {
             _ => {}
         }
     }
+}
+
+/// Keep an eye on whether anything hides the window, and tell the app.
+///
+/// Some things can't be kept from covering it: the Start menu and Alt+Tab
+/// are above every ordinary window. The app then measures that color again.
+fn watch(window: &Window, guarded: Arc<AtomicBool>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    /// Short, so that a glimpse of something isn't missed.
+    const EVERY: Duration = Duration::from_millis(30);
+    /// How often to try to get back on top.
+    const BRING_BACK: Duration = Duration::from_millis(500);
+
+    let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else { return };
+    let handle = handle.hwnd.get();
+    crate::platform::exclude_from_peek(handle);
+    std::thread::spawn(move || {
+        let mut covered = None;
+        let mut brought_back = Instant::now();
+        loop {
+            std::thread::sleep(EVERY);
+            let now = crate::platform::what_covers(handle);
+            if now != covered {
+                report(&now.clone().map_or(Report::Clear, Report::Covered));
+                covered = now;
+            }
+            if covered.is_some() && guarded.load(Ordering::Relaxed) && brought_back.elapsed() >= BRING_BACK {
+                brought_back = Instant::now();
+                crate::platform::bring_back(handle);
+            }
+        }
+    });
 }
 
 /// The renderer: a surface we only ever clear to one color.

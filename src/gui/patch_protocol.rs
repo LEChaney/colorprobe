@@ -6,11 +6,11 @@
 //! to read and to test by hand.
 //!
 //! App → window: `color srgb8 255 0 0`, `color scrgb 1.2 -0.04 -0.02`,
-//! `title <text>`, `fullscreen 1`, `quit`.
+//! `title <text>`, `fullscreen 1`, `guard 1`, `quit`.
 //!
 //! Window → app: `ready <scrgb supported 0/1> <adapter name>`,
 //! `monitor \\.\DISPLAY1`, `shown srgb8 255 0 0`, `fullscreen 0`, `closed`,
-//! `error <text>`.
+//! `covered <where it is>`, `clear`, `error <text>`.
 
 /// The exact pixel value to put in the swapchain.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,6 +27,9 @@ pub enum Command {
     Color(SwapColor),
     Title(String),
     Fullscreen(bool),
+    /// A run is measuring the patch: put the window back if something hides
+    /// it, and hide the mouse pointer over it.
+    Guard(bool),
     Quit,
 }
 
@@ -39,6 +42,11 @@ pub enum Report {
     Monitor(String),
     /// This color has been handed to the screen.
     Shown(SwapColor),
+    /// The middle of the window can't be seen: it is "minimized", or
+    /// "behind" something.
+    Covered(String),
+    /// Nothing does any more.
+    Clear,
     Fullscreen(bool),
     /// The user closed the window.
     Closed,
@@ -88,6 +96,7 @@ impl Command {
             Command::Color(c) => format!("color {}", c.to_words()),
             Command::Title(t) => format!("title {}", t.replace('\n', " ")),
             Command::Fullscreen(on) => format!("fullscreen {}", u8::from(*on)),
+            Command::Guard(on) => format!("guard {}", u8::from(*on)),
             Command::Quit => "quit".into(),
         }
     }
@@ -98,6 +107,7 @@ impl Command {
             "color" => SwapColor::parse(it).map(Command::Color),
             "title" => Some(Command::Title(rest(line))),
             "fullscreen" => parse_bool(it.next()).map(Command::Fullscreen),
+            "guard" => parse_bool(it.next()).map(Command::Guard),
             "quit" => Some(Command::Quit),
             _ => None,
         }
@@ -110,6 +120,8 @@ impl Report {
             Report::Ready { scrgb_supported, adapter } => format!("ready {} {adapter}", u8::from(*scrgb_supported)),
             Report::Monitor(name) => format!("monitor {name}"),
             Report::Shown(c) => format!("shown {}", c.to_words()),
+            Report::Covered(why) => format!("covered {}", why.replace('\n', " ")),
+            Report::Clear => "clear".into(),
             Report::Fullscreen(on) => format!("fullscreen {}", u8::from(*on)),
             Report::Closed => "closed".into(),
             Report::Error(e) => format!("error {}", e.replace('\n', " ")),
@@ -126,6 +138,8 @@ impl Report {
             }
             "monitor" => Some(Report::Monitor(rest(line))),
             "shown" => SwapColor::parse(it).map(Report::Shown),
+            "covered" => Some(Report::Covered(rest(line))),
+            "clear" => Some(Report::Clear),
             "fullscreen" => parse_bool(it.next()).map(Report::Fullscreen),
             "closed" => Some(Report::Closed),
             "error" => Some(Report::Error(rest(line))),
@@ -145,6 +159,7 @@ mod tests {
             Command::Color(SwapColor::ScRgb([1.2249, -0.042, 0.0])),
             Command::Title("colorprobe patch — Rec.2020 1.00, 0.00, 0.00".into()),
             Command::Fullscreen(true),
+            Command::Guard(true),
             Command::Quit,
         ] {
             assert_eq!(Command::parse(&c.to_line()), Some(c));
@@ -161,6 +176,8 @@ mod tests {
             Report::Monitor(r"\\.\DISPLAY2".into()),
             Report::Shown(SwapColor::Srgb8([1, 2, 3])),
             Report::Shown(SwapColor::ScRgb([1.2249, -0.042, 0.0])),
+            Report::Covered("behind the Start menu".into()),
+            Report::Clear,
             Report::Fullscreen(false),
             Report::Closed,
             Report::Error("no adapter".into()),

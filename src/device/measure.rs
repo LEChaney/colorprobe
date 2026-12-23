@@ -36,8 +36,11 @@ pub const EXACT_EDGES: u32 = 2000;
 /// average out noise.
 pub const DIM_EDGES: u32 = 200;
 
+/// Below this count they are timed for as long as the settings allow.
+pub const VERY_DIM_EDGES: u32 = 20;
+
 /// Below this count it is unclear how dim a channel is, or whether it sees
-/// any light. It is counted again for longer.
+/// any light. It is counted again for longer, up to twice.
 pub const FEW_EDGES: u32 = 3;
 
 /// Fewer edges than this in the longer count are too few to time.

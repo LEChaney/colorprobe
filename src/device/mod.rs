@@ -240,12 +240,17 @@ impl<T: Transport> Colorimeter<T> {
             // channels again for longer, which also tells which of them see
             // light at all.
             let mut dark = [false; 3];
-            if counts.iter().any(|&c| c < measure::FEW_EDGES) {
-                let longer = self.measure_frequency(settings.max_dark_time)?;
-                for i in (0..3).filter(|&i| counts[i] < measure::FEW_EDGES) {
-                    channels[i] = frequency(measure::without_stray_edge(longer[i]), settings.max_dark_time);
+            let mut unclear = counts.map(|c| c < measure::FEW_EDGES);
+            for time in [settings.max_dark_time / 3, settings.max_dark_time] {
+                if !unclear.contains(&true) {
+                    break;
+                }
+                let longer = self.measure_frequency(time)?;
+                for i in (0..3).filter(|&i| unclear[i]) {
+                    channels[i] = frequency(measure::without_stray_edge(longer[i]), time);
                     dark[i] = longer[i] < measure::MIN_TIMED_EDGES;
                 }
+                unclear = dark;
             }
             // Time the edges of every channel that sees light, but not enough
             // for an exact count. Dark channels must stay out of this: one
@@ -253,7 +258,11 @@ impl<T: Transport> Colorimeter<T> {
             let timed: [bool; 3] = std::array::from_fn(|i| counts[i] < measure::EXACT_EDGES && !dark[i]);
             if timed.contains(&true) {
                 let edges: [u16; 3] = std::array::from_fn(|i| {
-                    let time = if counts[i] < measure::DIM_EDGES { settings.max_dark_time } else { settings.integration };
+                    let time = match counts[i] {
+                        c if c < measure::VERY_DIM_EDGES => settings.max_dark_time,
+                        c if c < measure::DIM_EDGES => settings.max_dark_time / 3,
+                        _ => settings.integration,
+                    };
                     measure::edges_for_target(channels[i].0, time.as_secs_f64())
                 });
                 let mask = (0..3).filter(|&i| timed[i]).fold(0u8, |m, i| m | (1 << i));

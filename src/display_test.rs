@@ -448,6 +448,7 @@ fn print_ccss_ranking(session: &Session, check: &DisplayCheck, runner_model: Opt
         println!("  (Run `colorprobe get-corrections` to compare with thousands more.)");
     }
     println!("  {:>6} {:>6} {:>6} {:>6} {:>7}  correction — backlight from its spectra", "mean", "red", "green", "blue", "white");
+    println!("  (white: how far from the suggested correction's reading of the same white, in Δu′v′)");
     let shown = if database.is_empty() { usize::MAX } else { 40 };
     let suggested = ranking.recommended.and_then(|i| ranking.candidates.get(i)).filter(|_| ranking.recommended >= Some(shown));
     for c in ranking.candidates.iter().take(shown).chain(suggested) {

@@ -109,7 +109,8 @@ pub struct Candidate {
     pub same_model: bool,
     /// A lab-measured average of several displays of one kind.
     pub is_family: bool,
-    /// How far white moves (Δu′v′) if this is used instead of the recommendation.
+    /// How far apart (Δu′v′) this and the recommendation put the display's
+    /// white, from the same sensor reading.
     pub white_shift: Option<f64>,
     /// The display model it was measured on, simplified, so that several
     /// uploads for one model count once.

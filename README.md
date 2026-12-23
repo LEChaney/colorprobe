@@ -44,8 +44,8 @@ Display Pro HL on Windows 11.
   With only the files on this computer, it suggests the closest match, allowing
   for how common each backlight is. Measure in the native color mode: a mode
   that imitates sRGB can match the wrong kind of backlight very closely. Each
-  row shows how far white would move with it. The Sensor tab plots the
-  spectra inside any CCSS file.
+  row shows how far its reading of the display's white is from the suggested
+  correction's. The Sensor tab plots the spectra inside any CCSS file.
 * **See where Windows gets each display's colors.** The Display check's third
   section reads the display's EDID, default profile (primaries, vcgt, MHC2)
   and the colorimetry Windows reports to apps (DXGI), names the installed

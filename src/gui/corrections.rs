@@ -228,12 +228,20 @@ fn reason(ranking: &Ranking, best: &Candidate) -> String {
     )
 }
 
+const WHITE_COLUMN: &str = "White vs. suggested";
+const WHITE_HELP: &str = "How far apart (Δu′v′) this correction and the suggested one put this display's white, both worked out from \
+     the same sensor reading. The suggested one is 0 by definition. Up to 0.002 is hard to see, so small numbers mean \
+     the choice hardly matters. It is not the distance to D65, and doesn't show how far either is from the true white.";
+
 /// The ranking table. Returns the candidate whose "Use" was clicked.
 fn table(app: &App, ranking: &Ranking, ui: &mut Ui) -> Option<Origin> {
     let mut chosen = None;
     egui::Grid::new("ccss_rank").striped(true).show(ui, |ui| {
-        for h in ["Correction", "Backlight (from its spectra)", "Red", "Green", "Blue", "Mean", "White shift", ""] {
-            ui.strong(h);
+        for h in ["Correction", "Backlight (from its spectra)", "Red", "Green", "Blue", "Mean", WHITE_COLUMN, ""] {
+            let header = ui.strong(h);
+            if h == WHITE_COLUMN {
+                header.on_hover_text(WHITE_HELP);
+            }
         }
         ui.end_row();
         for (i, c) in ranking.candidates.iter().enumerate().take(app.corrections.rows) {
@@ -265,7 +273,7 @@ fn table(app: &App, ranking: &Ranking, ui: &mut Ui) -> Option<Origin> {
                         ui.visuals().text_color()
                     };
                     ui.monospace(RichText::new(format!("{s:.4}")).color(color))
-                        .on_hover_text("How far white would move (Δu′v′) from the suggested correction's reading. Up to 0.002 is hard to see.");
+                        .on_hover_text(WHITE_HELP);
                 }
                 None => {
                     ui.monospace("—");
